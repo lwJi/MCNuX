@@ -68,9 +68,12 @@ estimator is restated from the pinned methods paper. Reference artifacts:
   `eTij{eTxx…eTzz}` grid functions (covariant components T_μν; no `CENTERING`
   declaration ⇒ driver-default **vertex-centered** — the centering mismatch the
   8-point average of [MCNX-HYD-06] bridges).
-- `CarpetX/CarpetX/src/schedule.cxx` — the declare-then-enforce validity machinery
-  (READS presync/poison checks, CRC32 checksums on undeclared writes) that makes the
-  contributor idiom's `READS:` + `WRITES:` declarations enforceable at runtime.
+- `CarpetX/CarpetX/src/schedule/callfunction.cxx` — the declare-then-enforce validity
+  machinery (READS presync/poison checks, CRC32 checksums on undeclared writes) that
+  makes the contributor idiom's `READS:` + `WRITES:` declarations enforceable at
+  runtime; a level-mode contributor that deposits through a driver `MultiFab` makes
+  its write declaration as a `CarpetX::write` scope instead
+  ([carpetx-thorn-integration](./carpetx-thorn-integration.md) [MCNX-CTX-04]).
 - `CarpetX/HydroBaseX/interface.ccl` — the cell-centered (`CENTERING={ccc}`) fluid
   variables MCNuX's centering matches, and the `temperature` declaration (line 19)
   carrying **no unit annotation** — the gap the MeV interface requirement closes.

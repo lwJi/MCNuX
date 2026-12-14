@@ -45,8 +45,8 @@ by the GR-MC methods paper). Metric-field provenance:
 - `CarpetX/ADMBaseX/interface.ccl` — the metric group `gxx…gzz` (`metric`), lapse `alp`
   (`lapse`), and shift `betax…betaz` (`shift`) grid-function declarations MCNuX reads.
   These groups carry **no `CENTERING` declaration**, so they take the CarpetX default:
-  **vertex-centered** (`CarpetX/CarpetX/src/driver.cxx`, the "Default: vertex-centred"
-  branch of the group-index-type resolution).
+  **vertex-centered** (`CarpetX/CarpetX/src/config/groups.cxx`, the
+  no-`centering`-key branch of the group-index-type resolution, `index = {0, 0, 0}`).
 
 | Pinned id | Informational gloss |
 |---|---|

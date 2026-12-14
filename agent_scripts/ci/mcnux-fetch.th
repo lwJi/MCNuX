@@ -48,4 +48,5 @@ ExternalLibraries/zlib
 !REPO_PATH = ../$1-$2
 !CHECKOUT =
 ExternalLibraries/AMReX
+ExternalLibraries/NSIMD
 ExternalLibraries/yaml_cpp

@@ -39,7 +39,7 @@ Headers:
 - `mcnux_stats_beam.hxx` — benchmark-owned stats-beam sigma formulas: Beer-Lambert `p_transmission`, binomial count variance/sigma.
 - `mcnux_stats_scatterbox.hxx` — benchmark-owned stats-scatterbox Poisson sigma formulas (`var_poisson_mean` = λ/n, `var_poisson_variance` = (λ+2λ²)/n) + ℓ_path/memorylessness doc; isotropy sigmas are reused from `mcnux_stats_emission.hxx`.
 - `mcnux_stats_writer.hxx` — shared CCTK-free stats-writer scaffold `StatsDiagView` (four diag columns + nrows, `zero_fill()`/`put()`), consumed by all stats-* writers.
-- `mcnux_gather.hxx` — shared runtime gather/walk helpers (metric/hydro group lookups, `make_gather`/`make_fluid_gather`, `for_each_packet_tile[_raw]`, shared `fill_packet_diag`); does the CarpetX `driver.hxx` relative include itself.
+- `mcnux_gather.hxx` — shared runtime gather/walk helpers (metric/hydro group lookups, `make_gather`/`make_fluid_gather`, `for_each_packet_tile[_raw]`, shared `fill_packet_diag`, `SourceWriteScopes`); includes CarpetX's public `<carpetx.hxx>` itself.
 - `mcnux_deposit.hxx` — shared atomic source-term deposition ([MCNX-GPU-02] idiom): `SourceViews` + `deposit_delta` via `Gpu::Atomic::AddNoRet`.
 - `mcnux_escape.hxx` — escape-tally arithmetic ([MCNX-GPU-05]): species-major `escape_slot` map, half-open `outside_domain` predicate, `EscapeTally`, `escape_run_tally()` decl; header comment pins the storage-surface decision and the p^t/last-in-domain-anchor energy convention (escapes never join the ledger closure).
 
@@ -67,7 +67,9 @@ Compiled sources:
 - Table consumers use `RangedTableCoefficients`, never the bare `BaselineTableCoefficients` assembly.
 - The selftest index→name row table in `mcnux_selftest.cxx` is APPEND-ONLY; new checks go in a per-domain `mcnux_selftest_<domain>.cxx` with its appender declared in `mcnux_selftest.hxx`.
 - Every shared header is `#include`d from `stub.cxx` so its static_asserts run on every build.
-- CarpetX's `ghext` is reached via the relative-include idiom (`mcnux_cadence.cxx` is the precedent).
+- CarpetX is reached only through its public API header `<carpetx.hxx>` (`CarpetX::num_patches/num_levels/geometry/data/write`; contract in `../CarpetX/agent_docs/carpetx-public-api.md`) — its internal headers `#error` outside the CarpetX thorn. `mcnux_gather.hxx` holds the shared wrappers (`level_handle`, `group_data`).
+- A level/global-mode routine that writes a grid function through its MultiFab holds a `CarpetX::write` scope (`SourceWriteScopes` for the source terms) and declares `READS:` but NO `WRITES:` on that group in `schedule.ccl` — the driver refuses a write scope while the scheduler's own `WRITES:` scope is open. Local-mode `loop_all_device` writers keep `WRITES:`.
+- The packet container owns a copy of each patch's grid layout (CarpetX keeps its AmrCore private); `packet_population()` refreshes it and redistributes when the driver's `GetEpoch()` moves. The regrid path has no benchmark yet (all tests are unigrid).
 - The `mcnux_packet_diag` grid array is the per-packet golden observable for transport tests; `mcnux_fluid_diag` is its analogue for the fluid-state gather.
 
 ## Testing

@@ -63,7 +63,7 @@ and the CarpetX stack; the background formulas are corpus-derived closed forms
   `TEST` block; `flesh/lib/sbin/RunTest.pl` — the runner.
 - `CarpetX/CarpetX/test/test.ccl` — the single global `EXTENSIONS tsv` declaration
   that makes `.tsv` golden files recognized for every thorn in the ThornList.
-- `CarpetX/CarpetX/src/io_tsv.cxx`, `CarpetX/CarpetX/src/io_norm.cxx` — the
+- `CarpetX/CarpetX/src/io/io_tsv.cxx`, `CarpetX/CarpetX/src/io/io_norm.cxx` — the
   deterministic TSV line-cut and norm-table writers (`out_tsv_vars`, `out_norm_vars`)
   whose outputs are the golden formats.
 - `CarpetX/WaveToyX/test/standing.par` — the worked harness example this suite's
@@ -404,7 +404,7 @@ names: benchmarks per [MCNX-VER-06]/[MCNX-VER-07]; `selftest:` legs of
 | [MCNX-GPU-09] | selftest: residency parity (device-view coefficients inside a packet kernel bitwise equal to host pure-function evaluation at pinned in-range points); gate: inspection — runtime table consumers receive the range-enforced wrapper, no null-view evaluator reachable |
 | [MCNX-GPU-10] | gate: guard-relaxation check (while any criterion is unmet, table-source + runtime-consumer combinations abort at startup with the documented reason; once relaxed, the same gate asserts a table-mode smoke run starts, steps, and produces finite coefficients) |
 | [MCNX-GPU-11] | gate: clamp-reporting check (all-in-range table-mode run reports exactly zero on every axis counter; pinned out-of-range fixture reports the exact expected per-axis counts through the runtime channel) |
-| [MCNX-CTX-01] | gate: build + inspection (grid access via `ghext`/AmrCore/MultiFab/`Array4`/`indextype` only); validity-machinery run |
+| [MCNX-CTX-01] | gate: build + inspection (grid access via `carpetx.hxx`/MultiFab/`Array4`/`indextype` only); validity-machinery run |
 | [MCNX-CTX-02] | gate: configure without CarpetX fails on `REQUIRES CarpetX`; pinned ThornList builds clean |
 | [MCNX-CTX-03] | ownership-multibox scheduling-mode counter (one invocation per (patch, level), never per tile) |
 | [MCNX-CTX-04] | gate: poison/presync validity run + deliberately-under-declared meta-test fires |

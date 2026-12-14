@@ -140,11 +140,10 @@ surface MCNuX calls. All cited paths resolve under the validator's reference roo
   verification exemplar.
 - Anti-pattern provenance (execution side; the object-access side is owned by
   [carpetx-thorn-integration](./carpetx-thorn-integration.md)):
-  `CarpetX/CarpetX/src/interp.hxx` — legacy AoS `amrex::AmrParticleContainer<3, 2>`
-  (~line 38); `CarpetX/CarpetX/src/interpolate.cxx` — per-particle
-  `#pragma omp parallel for simd` host loops (~lines 241–280), a literal
-  `// TODO: use OpenMP` above its tile walk (~line 693), and no `amrex::ParallelFor`
-  anywhere in its particle path.
+  `CarpetX/CarpetX/src/ops/interp.hxx` — legacy AoS `amrex::ParticleContainer<3, 2>`
+  (~line 20); `CarpetX/CarpetX/src/ops/interpolate.cxx` — per-particle
+  `#pragma omp parallel for simd` / `#pragma omp simd` host loops (~lines 260–420)
+  and no `amrex::ParallelFor` anywhere in its particle path.
 
 This spec cites no published papers; its sources of truth are the reference
 repositories above, so its citation registry is empty by construction.
@@ -152,8 +151,8 @@ repositories above, so its citation registry is empty by construction.
 ## Inputs & outputs
 
 Inputs (supplied per [carpetx-thorn-integration](./carpetx-thorn-integration.md)): the
-driver's per-patch `amrex::AmrCore` (geometry, `BoxArray`, `DistributionMapping` for
-container construction), and the grid-function `MultiFab`s whose `Array4` views the
+driver's per-patch grid layout (per-level geometry, `BoxArray`, `DistributionMapping`
+for container construction), and the grid-function `MultiFab`s whose `Array4` views the
 gather/deposition kernels consume. Output: the packet container itself — the sole
 authoritative storage of the packet population — and its tile views, consumed by every
 transport kernel.
@@ -256,7 +255,7 @@ and compile-time components are equally admissible.
 - **[MCNX-GPU-07] Anti-pattern warning (binding, stated identically in both technical
   specs).** The CarpetX driver interpolator is cited for **object access only**; its
   legacy AoS particle container and host-side per-particle loops
-  (`CarpetX/CarpetX/src/interp.hxx`, `CarpetX/CarpetX/src/interpolate.cxx`) are an
+  (`CarpetX/CarpetX/src/ops/interp.hxx`, `CarpetX/CarpetX/src/ops/interpolate.cxx`) are an
   anti-pattern for GPU particle operators and are not adopted. It is the nearest
   in-stack particle code, and a fresh iteration must not mistake it for the pattern to
   copy: no MCNuX per-packet operator may follow its execution model (host `ParConstIter`
@@ -434,7 +433,7 @@ declared here and covered by the
   type; the build contract is owned by
   [build-and-integration](./build-and-integration.md).
 - **Assumption: per-patch container organization.** On multipatch domains the packet
-  population is organized per patch (a container keyed to each patch's AmrCore, the
+  population is organized per patch (a container keyed to each patch's grid layout, the
   driver interpolator's object-access precedent); verification baselines run
   single-patch. A cross-patch transfer contract (packets crossing patch boundaries) is
   not yet specified and would extend this spec, not silently appear.

@@ -79,8 +79,8 @@ static_assert(PIdx::nattribs == AMREX_SPACEDIM + 3 + 1 &&
 // Pure SoA (zero AoS bytes per particle; per-component contiguous arrays);
 // exemplar: WarpXParticleContainer. Legacy AoS containers are forbidden for
 // the packet population. Constructors are inherited from the base; the live
-// population is constructed on the driver's per-patch ParGDB
-// (ghext->patchdata.at(p).amrcore->GetParGDB()) by the owner below.
+// population is constructed on the driver's per-patch grid layout (read
+// through CarpetX's public API) by the owner below.
 class PacketContainer
     : public amrex::ParticleContainerPureSoA<PIdx::nattribs, IntIdx::nattribs> {
 public:
@@ -92,11 +92,12 @@ public:
 using PacketTileData = PacketContainer::ParticleTileType::ParticleTileDataType;
 
 // The runtime packet population, one container per CarpetX patch (the
-// AMReX ParGDB of a container is per-AmrCore, and CarpetX keeps one AmrCore
-// per patch). Defined in mcnux_geodesic.cxx: lazily constructed on first
-// touch from ghext->patchdata.at(patch).amrcore->GetParGDB(), which is valid
-// only once the grid hierarchy exists (first touched AT initial, never at
-// startup/paramcheck). Every packet operator (push, interactions, deposit,
+// AMReX ParGDB of a container describes one AMR hierarchy, and CarpetX keeps
+// one per patch). Defined in mcnux_geodesic.cxx: lazily constructed on first
+// touch from the patch's per-level (Geometry, DistributionMapping, BoxArray),
+// which exist only once the grid hierarchy does (first touched AT initial,
+// never at startup/paramcheck), and re-laid-out there after a driver regrid.
+// Every packet operator (push, interactions, deposit,
 // redistribution) addresses the population through this accessor.
 PacketContainer &packet_population(int patch);
 int num_packet_patches();
@@ -142,7 +143,7 @@ static_assert(sizeof(amrex::ParticleReal) == 8,
 static_assert(std::is_same_v<amrex::Real, double> &&
                   std::is_same_v<amrex::ParticleReal, double>,
               "[MCNX-BLD-03] amrex::Real and amrex::ParticleReal must be "
-              "double (mirrors CarpetX's own driver.hxx pin)");
+              "double");
 
 } // namespace MCNuX
 
