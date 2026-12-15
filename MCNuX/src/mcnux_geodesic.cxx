@@ -3,10 +3,11 @@
 // packet-seeding fixture, the scheduled geodesic push, and the per-packet
 // diagnostic table that the `minkowski-freestream` benchmark golden-checks.
 //
-// Driver access follows the [MCNX-CTX-01] idiom of mcnux_cadence.cxx: the
-// per-patch AmrCore and per-level group MultiFabs are reached through the
-// CarpetX singleton `ghext`; grid data is read only through amrex::Array4
-// views of the ADMBaseX groups declared in the routines' READS: clauses
+// Driver access follows the [MCNX-CTX-01] idiom of mcnux_gather.hxx: the
+// grid hierarchy and the per-level group MultiFabs are reached through
+// CarpetX's public API (<carpetx.hxx>); grid data is read only through
+// amrex::Array4 views of the ADMBaseX groups declared in the routines'
+// READS: clauses
 // ([MCNX-CTX-04]). The particle operators here never use the grid-point loop
 // machinery (loop_device.hxx): per-packet work is one amrex::ParallelFor
 // over a particle tile capturing trivially-copyable values ([MCNX-GPU-02],
@@ -16,10 +17,10 @@
 // CarpetX invokes such a routine exactly once per traversal — and walk the
 // patches, levels, and particle tiles themselves.
 
-// The driver-access plumbing (require_driver, group lookups, gather
+// The driver-access plumbing (level handles, group lookups, gather
 // constructors, tile walkers, the diagnostic-table declaration) lives in
-// mcnux_gather.hxx (the shared C1 factoring; it performs the CarpetX
-// relative include of driver.hxx itself). This file remains the owner of
+// mcnux_gather.hxx (the shared C1 factoring; it includes <carpetx.hxx>
+// itself). This file remains the owner of
 // the packet population and of the fill_packet_diag definition.
 #include "mcnux_gather.hxx"
 
@@ -31,7 +32,6 @@
 
 #include <AMReX_GpuAtomic.H>
 
-#include <AMReX_AmrParGDB.H> // completes AmrParGDB for the ParGDBBase* ctor
 #include <AMReX_GpuContainers.H>
 #include <AMReX_ParIter.H>
 #include <AMReX_Particle.H>
@@ -39,6 +39,7 @@
 
 #include <cctk.h>
 #include <cctk_Arguments.h>
+#include <cctk_Functions.h>
 #include <cctk_Parameters.h>
 
 #include <cstdint>
@@ -53,36 +54,81 @@ namespace MCNuX {
 
 namespace {
 
-// One container per patch, constructed lazily on the patch's ParGDB
-// (amrex::ParticleContainer_impl(ParGDBBase*) is the only inherited
-// constructor that tracks the driver's grid structure; the AmrCore*
-// convenience constructor does not exist for pure-SoA containers).
-std::vector<std::unique_ptr<PacketContainer> > populations;
+// The grid structure of one patch as the packet container consumes it: one
+// (Geometry, DistributionMapping, cell-centered BoxArray) per level, read
+// through CarpetX's public API. Every group MultiFab of a level carries the
+// level's BoxArray (in the group's own index type) and DistributionMapping,
+// so MCNuX's always-allocated cell-centered rad_force group serves as the
+// probe; the refinement ratio between consecutive CarpetX levels is 2.
+struct PatchLayout {
+  amrex::Vector<amrex::Geometry> geom;
+  amrex::Vector<amrex::DistributionMapping> dmap;
+  amrex::Vector<amrex::BoxArray> ba;
+  amrex::Vector<int> rr;
+};
+
+PatchLayout patch_layout(const int patch) {
+  const int probe = source_groups().rad_force;
+  const int nlevels = CarpetX::num_levels(CarpetX::patch_t{patch});
+  // A container built before the grids exist would have no particle levels;
+  // the first touch is AT initial, never earlier.
+  if (nlevels < 1)
+    CCTK_VERROR("MCNuX packet population for patch %d requested before the "
+                "CarpetX grid hierarchy exists",
+                patch);
+  PatchLayout layout;
+  for (int lev = 0; lev < nlevels; ++lev) {
+    const CarpetX::level_t level = level_handle(patch, lev);
+    const amrex::MultiFab &mf = group_data(level, probe);
+    layout.geom.push_back(CarpetX::geometry(level));
+    layout.dmap.push_back(mf.DistributionMap());
+    layout.ba.push_back(
+        amrex::convert(mf.boxArray(), amrex::IntVect::TheCellVector()));
+  }
+  layout.rr.assign(nlevels - 1, 2);
+  return layout;
+}
+
+// One container per patch, constructed lazily on the patch's layout. CarpetX
+// keeps its AmrCore private, so the container owns its ParGDB (a copy of
+// the layout) rather than tracking the driver's: `epoch` records the
+// driver's regrid epoch (the GetEpoch aliased function) the copy was taken
+// at, and a stale copy is refreshed on the next touch.
+struct Population {
+  std::unique_ptr<PacketContainer> pc;
+  CCTK_INT epoch = -1;
+};
+
+std::vector<Population> populations;
 
 } // namespace
 
-int num_packet_patches() {
-  require_driver();
-  return int(CarpetX::ghext->patchdata.size());
-}
+int num_packet_patches() { return CarpetX::num_patches(); }
 
 PacketContainer &packet_population(const int patch) {
-  require_driver();
-  if (populations.size() != CarpetX::ghext->patchdata.size())
-    populations.resize(CarpetX::ghext->patchdata.size());
-  std::unique_ptr<PacketContainer> &slot = populations.at(patch);
-  if (!slot) {
-    const auto &patchdata = CarpetX::ghext->patchdata.at(patch);
-    // A container built before the grids exist would size its particle
-    // levels from finestLevel() == -1 (AMReX_ParticleContainer.H, the
-    // resizeData() note); the first touch is AT initial, never earlier.
-    if (!patchdata.amrcore || patchdata.amrcore->finestLevel() < 0)
-      CCTK_VERROR("MCNuX packet population for patch %d requested before the "
-                  "CarpetX grid hierarchy exists",
-                  patch);
-    slot = std::make_unique<PacketContainer>(patchdata.amrcore->GetParGDB());
+  if (int(populations.size()) != CarpetX::num_patches())
+    populations.resize(CarpetX::num_patches());
+  Population &slot = populations.at(patch);
+  const CCTK_INT epoch = GetEpoch();
+  if (!slot.pc) {
+    const PatchLayout layout = patch_layout(patch);
+    slot.pc = std::make_unique<PacketContainer>(layout.geom, layout.dmap,
+                                                layout.ba, layout.rr);
+    slot.epoch = epoch;
+  } else if (slot.epoch != epoch) {
+    // The driver regridded since the layout copy was taken: hand the
+    // container the new layout and restore the residency invariant
+    // ([MCNX-GPU-06]) before any operator sees a tile. The base-class Define
+    // swaps the ParGDB without resizing the particle levels, so Redistribute
+    // itself grows them, or empties and drops levels the regrid removed —
+    // the path a driver-tracked ParGDB takes.
+    const PatchLayout layout = patch_layout(patch);
+    slot.pc->amrex::ParticleContainerBase::Define(layout.geom, layout.dmap,
+                                                  layout.ba, layout.rr);
+    slot.pc->Redistribute();
+    slot.epoch = epoch;
   }
-  return *slot;
+  return *slot.pc;
 }
 
 // ---------------------------------------------------------------------------
@@ -307,7 +353,6 @@ extern "C" void MCNuX_SeedBeamPackets(CCTK_ARGUMENTS) {
   DECLARE_CCTK_ARGUMENTS_MCNuX_SeedBeamPackets;
   DECLARE_CCTK_PARAMETERS;
 
-  require_driver();
 
   const long np = long(beam_num_packets);
   // Fluid-frame == coordinate-frame energy on the at-rest Minkowski
@@ -318,8 +363,7 @@ extern "C" void MCNuX_SeedBeamPackets(CCTK_ARGUMENTS) {
   // The seed plane and lattice live on the patch-0 level-0 geometry (the
   // benchmark is single-patch unigrid; Redistribute() would re-own packets
   // anyway on a multi-box layout).
-  const auto &patchdata = CarpetX::ghext->patchdata.at(0);
-  const amrex::Geometry &geom = patchdata.amrcore->Geom(0);
+  const amrex::Geometry &geom = CarpetX::geometry(level_handle(0, 0));
   const double xlo = geom.ProbLo(0), xhi = geom.ProbHi(0);
   const double ylo = geom.ProbLo(1), yhi = geom.ProbHi(1);
   const double zlo = geom.ProbLo(2), zhi = geom.ProbHi(2);
@@ -407,7 +451,6 @@ extern "C" void MCNuX_SeedScatterboxPackets(CCTK_ARGUMENTS) {
   DECLARE_CCTK_ARGUMENTS_MCNuX_SeedScatterboxPackets;
   DECLARE_CCTK_PARAMETERS;
 
-  require_driver();
 
   const long np = long(scatterbox_num_packets);
   // Fluid-frame == coordinate-frame energy on the at-rest Minkowski
@@ -418,8 +461,7 @@ extern "C" void MCNuX_SeedScatterboxPackets(CCTK_ARGUMENTS) {
   // The lattice lives on the patch-0 level-0 geometry (the benchmark is
   // single-patch unigrid; Redistribute() would re-own packets anyway on a
   // multi-box layout).
-  const auto &patchdata = CarpetX::ghext->patchdata.at(0);
-  const amrex::Geometry &geom = patchdata.amrcore->Geom(0);
+  const amrex::Geometry &geom = CarpetX::geometry(level_handle(0, 0));
   const double h = scatterbox_half_width;
   for (int d = 0; d < 3; ++d)
     if (!(-h > geom.ProbLo(d)) || !(h < geom.ProbHi(d)))
@@ -603,18 +645,15 @@ extern "C" void MCNuX_FluidGatherDiag(CCTK_ARGUMENTS) {
     for (int r = 0; r < nrows; ++r)
       cols[c][r] = 0.0;
 
-  for_each_packet_tile_raw([&](const CarpetX::GHExt::PatchData &patchdata,
-                               const CarpetX::GHExt::PatchData::LevelData
-                                   &leveldata,
-                               PacketContainer &, const PacketIter &pti) {
+  for_each_packet_tile_raw([&](const CarpetX::level_t level, PacketContainer &, const PacketIter &pti) {
     const long np = pti.numParticles();
     if (np == 0)
       return;
     const auto ptd = pti.GetParticleTile().getParticleTileData();
     const VertexMetricGather mgather =
-        make_gather(patchdata, leveldata, mgroups, pti);
+        make_gather(level, mgroups, pti);
     const CellFluidGather fgather =
-        make_fluid_gather(patchdata, leveldata, hgroups, pti);
+        make_fluid_gather(level, hgroups, pti);
 
     amrex::Gpu::DeviceVector<double> staging(std::size_t(np) *
                                              fluid_diag_width);

@@ -108,7 +108,7 @@ Cited repository paths are written with a repo-name prefix and resolve against f
 |---|---|---|
 | `amrex/` | `MCNX_AMREX_ROOT` | `amrex/Src/Particle/AMReX_ParticleTile.H` |
 | `warpx/` | `MCNX_WARPX_ROOT` | `warpx/Source/Particles/WarpXParticleContainer.H` |
-| `CarpetX/` | `MCNX_CARPETX_ROOT` | `CarpetX/CarpetX/src/driver.hxx` |
+| `CarpetX/` | `MCNX_CARPETX_ROOT` | `CarpetX/CarpetX/src/include/carpetx.hxx` |
 | `flesh/` | `MCNX_FLESH_ROOT` | `flesh/lib/sbin/RunTestUtils.pl` |
 | `WeakLibInterp/` | `MCNX_WEAKLIB_INTERP_ROOT` | `WeakLibInterp/specs/fixtures/tables.provenance` |
 

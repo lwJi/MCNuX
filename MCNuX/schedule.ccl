@@ -74,7 +74,7 @@ SCHEDULE MCNuX_TransportInit AT initial
 # mode is what makes "exactly once per CCTK_EVOL traversal" observable rather
 # than once per (patch, level, component)). The READS:/WRITES: clauses are
 # complete per [MCNX-CTX-04]: the counter is the only grid variable touched —
-# the driver objects reached through ghext ([MCNX-CTX-01]) are inspected for
+# the driver objects reached through carpetx.hxx ([MCNX-CTX-01]) are inspected for
 # structure only, no grid data is read or written through them.
 
 SCHEDULE MCNuX_TransportObserver IN MCNuX_TransportStep
@@ -146,7 +146,7 @@ if (test_synthetic_packets)
 # initial, after ODESolvers_Initial (the SeedSyntheticPackets slot — the
 # population must exist before the first transport step). Global mode: the
 # seeder touches no grid variables at all (deterministic index arithmetic,
-# no per-packet diagnostic table, geometry reached through ghext), so it
+# no per-packet diagnostic table, geometry reached through carpetx.hxx), so it
 # carries no READS:/WRITES: clauses ([MCNX-CTX-04] — the packet container is
 # not a grid variable).
 
@@ -165,7 +165,7 @@ if (test_stats_beam)
 # cell-center packet lattice once AT initial, after ODESolvers_Initial (the
 # SeedBeamPackets slot — the population must exist before the first
 # transport step). Global mode: the seeder touches no grid variables at all
-# (deterministic index arithmetic, no RNG, geometry reached through ghext),
+# (deterministic index arithmetic, no RNG, geometry reached through carpetx.hxx),
 # so it carries no READS:/WRITES: clauses ([MCNX-CTX-04] — the packet
 # container is not a grid variable).
 
@@ -210,7 +210,13 @@ if (test_synthetic_packets && !enable_interactions)
 # READS: are the union of the push's metric needs and the emission loop's
 # fluid/coefficient needs, plus the self-accumulating pair on the source
 # variables ([MCNX-HYD-03] contributor idiom, here by explicit ordering
-# rather than group membership). Two variants because the per-packet
+# rather than group membership). The write half of that pair is NOT a
+# WRITES: clause: a level-mode routine obtains the mutable source-term
+# MultiFabs only through a CarpetX::write scope (carpetx.hxx), which the
+# driver refuses while the scheduler's own WRITES: scope on the group is
+# open — the scope the routine opens (SourceWriteScopes, mcnux_gather.hxx)
+# is its write declaration to the validity machinery ([MCNX-CTX-04]). Two
+# variants because the per-packet
 # diagnostic table only has storage under test_synthetic_packets (the
 # `interactions-fixedseed` benchmark population); the routine fills it only
 # then.
@@ -230,8 +236,6 @@ if (enable_interactions && test_synthetic_packets)
     READS: HydroBaseX::Ye(everywhere)
     READS: MCNuX::rad_force(everywhere)
     READS: MCNuX::lepton_source(everywhere)
-    WRITES: MCNuX::rad_force(everywhere)
-    WRITES: MCNuX::lepton_source(everywhere)
     READS: MCNuX::mcnux_packet_diag(everywhere)
     WRITES: MCNuX::mcnux_packet_diag(everywhere)
   } "Run the per-packet sampling-episode loop (competition + elastic scattering) over one transport step"
@@ -252,8 +256,6 @@ if (enable_interactions && !test_synthetic_packets)
     READS: HydroBaseX::Ye(everywhere)
     READS: MCNuX::rad_force(everywhere)
     READS: MCNuX::lepton_source(everywhere)
-    WRITES: MCNuX::rad_force(everywhere)
-    WRITES: MCNuX::lepton_source(everywhere)
   } "Run the per-packet sampling-episode loop (competition + elastic scattering) over one transport step"
 }
 
@@ -448,7 +450,9 @@ SCHEDULE GROUP MCNuX_AddToSourceTerms IN MCNuX_TransportStep AFTER MCNuX_ZeroSou
 # [MCNX-HYD-03] (group membership gives the zero-then-add ordering and
 # automatic ledger-closure coverage). Level mode per [MCNX-CTX-03]: the
 # routine is invoked once per traversal and walks the patches, levels, and
-# grid boxes itself. Note the ordering consequence recorded at the group
+# grid boxes itself; like MCNuX_EpisodeDriver it declares its source-term
+# writes through a CarpetX::write scope rather than WRITES: clauses. Note
+# the ordering consequence recorded at the group
 # declaration above: MCNuX_GeodesicPush (when active) runs BEFORE this
 # group, so packets created at step n receive their first push at step
 # n + 1.
@@ -469,8 +473,6 @@ if (enable_emission)
     READS: MCNuX::transport_step_count(everywhere)
     READS: MCNuX::rad_force(everywhere)
     READS: MCNuX::lepton_source(everywhere)
-    WRITES: MCNuX::rad_force(everywhere)
-    WRITES: MCNuX::lepton_source(everywhere)
   } "Create emission packets and deposit their ledger deltas (count law + creation draw map)"
 }
 

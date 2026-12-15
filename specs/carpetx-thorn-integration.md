@@ -11,11 +11,11 @@
 This spec pins how MCNuX exists as a Cactus thorn on the CarpetX driver:
 
 - The **grid-access idiom**: MCNuX reaches grid data through the driver's native AMReX
-  objects (`ghext` → per-patch `AmrCore` → per-(patch, level, group) `MultiFab`s and
-  `Array4` views, centering from `indextype`), and the **three obligations** that
-  travel with that idiom, stated as correctness requirements: `REQUIRES CarpetX`,
-  level/global-mode scheduling for container-walking routines, and mandatory
-  READS/WRITES declarations.
+  objects (per-(patch, level) `Geometry`, per-(patch, level, group) `MultiFab`s and
+  `Array4` views, centering from `indextype`), handed out by the driver's public API
+  header `carpetx.hxx`, and the **three obligations** that travel with that idiom,
+  stated as correctness requirements: `REQUIRES CarpetX`, level/global-mode scheduling
+  for container-walking routines, and mandatory read/write declarations.
 - The **transport cadence contract**, stated as observable behavior: transport is
   operator-split, once per fluid step, outside the RK substeps, consuming end-of-step
   fluid state and metric — with the **single-rate pin**
@@ -47,37 +47,47 @@ Out of scope:
 All contracts below are stated against the CarpetX driver and base thorns — no
 production GRMHD code is cited anywhere in this corpus. Reference artifacts:
 
-- `CarpetX/CarpetX/src/driver.hxx` — the driver data model: the singleton
-  `extern std::unique_ptr<GHExt> ghext` (~line 596); per patch
-  `std::unique_ptr<CactusAmrCore> amrcore` (~line 365, `final : public amrex::AmrCore`);
-  per (patch, level, group) `std::vector<std::unique_ptr<amrex::MultiFab>> mfab`
-  (~line 477, indexed by time level, `numvars` components each); group centering in
-  `GroupData::indextype`.
-- `CarpetX/CarpetX/src/interpolate.cxx` — provenance for *where the objects live*
-  (container constructed on `patchdata.amrcore`, ~line 570; grid data as
-  `groupdata.mfab.at(tl)->array(pti)` `Array4` views, ~lines 731–738; centering
-  decoded from `groupdata.indextype`) — **object access only**;
-  `CarpetX/CarpetX/src/interp.hxx` — the same service's AoS container (~line 38), the
-  execution side this corpus rejects ([MCNX-CTX-07]).
-- `CarpetX/CarpetX/src/schedule.cxx` — the declare-then-enforce validity machinery
-  (`CallFunction`, ~lines 2178–2565): READS checked and presync'd, WRITES poisoned
-  before the call (`poison_undefined_values`), CRC32 checksums over
-  valid-but-undeclared data, validity updated after the call; and the schedule
-  `OPTIONS` decode (`local` invokes a routine once per (patch, level, component) tile,
-  `level`/`global` invoke it exactly once).
+- `CarpetX/CarpetX/src/include/carpetx.hxx` — the driver's public API, the only door
+  into the driver (its internal headers carry an `#error` outside the CarpetX thorn,
+  `CarpetX/CarpetX/src/internal.hxx`); contract prose in
+  `CarpetX/agent_docs/carpetx-public-api.md`. The surface MCNuX consumes: the handles
+  `patch_t` / `level_t` / `group_t` / `tl_t`; `num_patches()`, `num_levels(patch)`;
+  `geometry(level)` (`const amrex::Geometry &`); `data(group, tl)`
+  (`const amrex::MultiFab &`, `numvars` components); `write(group, tl, leaves_valid,
+  what)` returning the RAII write scope `write_t` whose `mfab()` is the mutable
+  `amrex::MultiFab &`; `valid(group, tl, vi)`; `indextype(group)`. The `BoxArray` and
+  `DistributionMapping` of a level are those of any group's `MultiFab` on it; the
+  refinement ratio is 2.
+- `CarpetX/CarpetX/interface.ccl` — `INCLUDES HEADER: carpetx.hxx IN carpetx.hxx` (a
+  consumer declares `USES INCLUDE HEADER: carpetx.hxx`), and the aliased function
+  `GetEpoch` (the driver's regrid epoch); `CarpetX/TestCarpetXAPI/interface.ccl`,
+  `CarpetX/TestCarpetXAPI/src/api_test.cxx` — the reference client (write scopes
+  opened from a `global`-mode routine with no `WRITES:` clause on the group).
+- `CarpetX/CarpetX/src/ops/interpolate.cxx` — provenance for *how the objects are
+  used* (a particle container constructed from the patch's per-level
+  `Geometry`/`DistributionMapping`/`BoxArray` vectors, ~lines 459–473; grid data as
+  `mfab().array(pti)` `Array4` views, ~line 625; centering decoded from
+  `grid_function.indextype`) — **object access only**;
+  `CarpetX/CarpetX/src/ops/interp.hxx` — the same service's AoS container (~line 20),
+  the execution side this corpus rejects ([MCNX-CTX-07]).
+- `CarpetX/CarpetX/src/schedule/callfunction.cxx` — the declare-then-enforce validity
+  machinery (`CallFunction`): READS checked and presync'd; each `WRITES:` clause opened
+  as a write scope around the call (regions not kept are poisoned under
+  `poison_undefined_values`, promised regions scanned when the scope closes); CRC32
+  checksums (`CarpetX/CarpetX/src/schedule/checksums.cxx`) over valid data the routine
+  did not declare it writes; a routine touching a group on which a `CarpetX::write`
+  scope is already open is refused; and the schedule `OPTIONS` decode (`local` invokes
+  a routine once per (patch, level, component) tile, `level`/`global` invoke it
+  exactly once).
 - `CarpetX/CarpetX/configuration.ccl` — `PROVIDES CarpetX { }` is an **empty** block: a
-  build-order capability, no headers or libraries;
+  build-order capability, no libraries;
   `CarpetX/TestProlongate/configuration.ccl` and
   `CarpetX/ODESolvers/configuration.ccl` — consumer thorns declaring
   `REQUIRES CarpetX`.
-- `CarpetX/ODESolvers/src/solve.hxx` — the stack's live idiom for reaching driver
-  internals: a relative include of the driver's own `driver.hxx` (two directories up,
-  into the CarpetX thorn's `src/`) behind an in-source
-  `// TODO: Don't include files from other thorns; create a proper interface`.
 - `CarpetX/ODESolvers/schedule.ccl` — `ODESolvers_Solve AT evol` with
   `OPTIONS: level`; the RK-substep groups `ODESolvers_RHS` / `ODESolvers_PostStep` are
-  invoked per stage from *inside* the solver (via the `CallScheduleGroup` alias,
-  `CarpetX/ODESolvers/interface.ccl`), with the `ODESolvers_CalledBySolve AT EVOL
+  invoked per stage from *inside* the solver (`CarpetX::run_schedule_group_at`,
+  `CarpetX/ODESolvers/src/rk_step.cxx`), with the `ODESolvers_CalledBySolve AT EVOL
   AFTER ODESolvers_Solve` group present for schedule display only.
 - `CarpetX/CarpetX/param.ccl` — `BOOLEAN use_subcycling` (default `no`);
   `CarpetX/ODESolvers/param.ccl` — the live parameter-sharing idiom
@@ -104,10 +114,13 @@ repositories above, so its citation registry is empty by construction.
 
 | Object | Reached as | Used for |
 |---|---|---|
-| per-patch AMR core | `ghext->patchdata[patch].amrcore` | `Geom(lev)`, `boxArray(lev)`, `DistributionMap(lev)` — packet-container construction and deposition targets |
-| grid-function data | `ghext->patchdata[patch].leveldata[level].groupdata[gi]->mfab[tl]` | raw `amrex::MultiFab` per (group, time level) |
-| field views | `groupdata.mfab.at(tl)->array(mfi)` | `Array4` views captured by value into device kernels |
-| centering | `groupdata.indextype` | vertex/cell stencil bookkeeping in gather and deposition |
+| grid hierarchy | `CarpetX::num_patches()`, `CarpetX::num_levels(patch)` | the (patch, level) extent every container walk covers |
+| per-level grid structure | `CarpetX::geometry(level)`; `boxArray()` / `DistributionMap()` of any group `MultiFab` on the level | packet-container construction and deposition targets |
+| grid-function data, read | `CarpetX::data(group, tl)` | raw `const amrex::MultiFab` per (group, time level) |
+| grid-function data, write | `CarpetX::write(group, tl, leaves_valid, what).mfab()` | mutable `amrex::MultiFab` for the lifetime of the write scope |
+| field views | `mfab.array(box)` / `mfab.const_array(box)` | `Array4` views captured by value into device kernels |
+| centering | `CarpetX::indextype(group)` (the `MultiFab`'s own index type) | vertex/cell stencil bookkeeping in gather and deposition |
+| regrid epoch | `GetEpoch()` (aliased function) | detecting that the grid structure a container was built on is stale |
 
 Parameters: MCNuX's own parameters are free (names, defaults) except where sibling
 specs pin them; MCNuX additionally *reads* `CarpetX::use_subcycling` (via the
@@ -116,9 +129,11 @@ specs pin them; MCNuX additionally *reads* `CarpetX::use_subcycling` (via the
 ## Correctness requirements
 
 - **[MCNX-CTX-01] Driver-native grid access.** MCNuX reaches grid data exclusively
-  through the driver's native AMReX objects, per the access table above: the per-patch
-  `AmrCore` for grid structure, group `MultiFab`s for data, `Array4` views for kernel
-  access, `indextype` for centering. The Loop thorn's `GF3D2`/point-loop layer is
+  through the driver's native AMReX objects, per the access table above: the per-level
+  `Geometry`, `BoxArray`, and `DistributionMapping` for grid structure, group
+  `MultiFab`s for data, `Array4` views for kernel access, `indextype` for centering —
+  all obtained through the driver's public API (`carpetx.hxx`), never through driver
+  internals. The Loop thorn's `GF3D2`/point-loop layer is
   **not used** for particle operators — MC transport is particle-centric (gather at
   packet positions, push, deposit), not grid-point-centric. Provenance for where these
   objects live is the driver's own interpolation service (Source of truth) — for
@@ -126,9 +141,10 @@ specs pin them; MCNuX additionally *reads* `CarpetX::use_subcycling` (via the
 
 - **[MCNX-CTX-02] Hard driver dependency (obligation 1).** MCNuX's
   `configuration.ccl` declares `REQUIRES CarpetX`. The Loop capability alone does not
-  expose `ghext` or any driver internals, and CarpetX's `PROVIDES CarpetX { }` block is
-  empty — the requirement expresses the build-order dependency that makes the
-  driver-internal include path of [MCNX-CTX-01] well-defined.
+  expose the driver's data model, and CarpetX's `PROVIDES CarpetX { }` block is
+  empty — the requirement expresses the build-order dependency behind the public
+  header of [MCNX-CTX-01], which MCNuX's `interface.ccl` requests with
+  `USES INCLUDE HEADER: carpetx.hxx`.
 
 - **[MCNX-CTX-03] Level/global-mode scheduling for container walkers (obligation 2).**
   Every scheduled MCNuX routine that itself iterates `ParIter`/`MFIter` (or otherwise
@@ -139,12 +155,21 @@ specs pin them; MCNuX additionally *reads* `CarpetX::use_subcycling` (via the
   `OPTIONS: level` is the stack precedent.)
 
 - **[MCNX-CTX-04] READS/WRITES declarations mandatory (obligation 3).** Every
-  scheduled MCNuX routine declares complete `READS:`/`WRITES:` clauses for every grid
-  variable it touches — regardless of the fact that [MCNX-CTX-01] reaches the data
-  pointers outside the flesh's argument machinery. The driver's validity machinery
-  (poisoning of written-but-undeclared-read regions, CRC32 checksums catching
-  undeclared writes, presync of invalid ghosts before declared reads) enforces these
-  declarations at runtime; an undeclared access is a hard error, not a silent hazard.
+  scheduled MCNuX routine declares every grid variable it touches to the driver's
+  validity machinery — regardless of the fact that [MCNX-CTX-01] reaches the data
+  outside the flesh's argument machinery. Every read is a `READS:` clause. Every write
+  is declared in exactly one of two forms: a `WRITES:` clause (routines writing through
+  the flesh's argument pointers or the Loop layer), or a `CarpetX::write` scope held
+  for the duration of the write (routines writing through a driver `MultiFab` — the
+  only way the public API hands one out mutable). The two forms are exclusive per
+  (routine, group): the driver refuses a `CarpetX::write` on a group while the
+  scheduler's own `WRITES:` scope on it is open. A write scope that accumulates into
+  existing data promises exactly the regions valid when it opens, so validity is
+  preserved. The driver's validity machinery (poisoning of written-but-not-kept
+  regions, the poison/NaN scan of promised regions when a write scope closes, CRC32
+  checksums catching undeclared writes, presync of invalid ghosts before declared
+  reads) enforces these declarations at runtime; an undeclared access is a hard error,
+  not a silent hazard.
 
 - **[MCNX-CTX-05] Transport cadence contract (observable behavior).** Transport is
   operator-split from the fluid/spacetime evolution, running **outside** the RK
@@ -168,9 +193,9 @@ specs pin them; MCNuX additionally *reads* `CarpetX::use_subcycling` (via the
 - **[MCNX-CTX-07] Anti-pattern warning (binding, stated identically in both technical
   specs).** The CarpetX driver interpolator is cited for **object access only**; its
   legacy AoS particle container and host-side per-particle loops
-  (`CarpetX/CarpetX/src/interp.hxx`, `CarpetX/CarpetX/src/interpolate.cxx`) are an
+  (`CarpetX/CarpetX/src/ops/interp.hxx`, `CarpetX/CarpetX/src/ops/interpolate.cxx`) are an
   anti-pattern for GPU particle operators and are not adopted. From that service this
-  corpus takes exactly one thing — where the driver's objects live ([MCNX-CTX-01]) —
+  corpus takes exactly one thing — how the driver's objects are used ([MCNX-CTX-01]) —
   and none of its execution model; the binding execution idiom is
   [particle-container-and-gpu](./particle-container-and-gpu.md)'s.
 
@@ -225,13 +250,15 @@ declared here and covered by the
 - Schedule group and routine names, how many routines the transport step is split
   into, and their ordering within the group — subject to the observable contract of
   [MCNX-CTX-05].
-- How driver internals are included (the stack's relative-include idiom, a vendored
-  declaration, or a future proper interface) — the accessed objects and obligations
-  are the contract, not the include mechanism.
+- Which calls of the public header reach an object, and how they are wrapped — the
+  accessed objects and obligations are the contract, not the call sequence. Including
+  a driver-internal header is **not** a freedom: the driver refuses it at compile
+  time.
 - How `CarpetX::use_subcycling` is read (`SHARES:`/`USES` vs `CCTK_ParameterGet`) and
   the wording of the paramcheck error.
-- Caching of object lookups (`amrcore`, group indices, `MultiFab` pointers) across the
-  step; per-patch vs fused iteration order over patches and levels.
+- Caching of object lookups (level handles, group indices, `MultiFab` references)
+  within a routine — never across a regrid, which invalidates them (`GetEpoch`);
+  per-patch vs fused iteration order over patches and levels.
 - MCNuX's own parameter names and defaults, diagnostics, and output cadence — except
   where sibling specs pin them.
 
@@ -251,11 +278,16 @@ declared here and covered by the
   step n+1's RHS reads" ordering fragile. Both were considered and rejected in design
   review; the contract binds the observable, and the `AT evol AFTER ODESolvers_Solve`
   realization is the one verified.
-- **Assumption: driver-internal access remains include-based.** CarpetX exposes no
-  public capability header for `ghext` (empty `PROVIDES CarpetX { }`); the stack's own
-  thorns use the TODO-flagged relative include (`CarpetX/ODESolvers/src/solve.hxx`).
-  MCNuX assumes this idiom remains available; a driver-side interface change would be
-  an implementation migration, not a contract change.
+- **Assumption: the public API stays sufficient (recorded migration).** This corpus
+  originally reached the driver's data model through a relative include of its
+  internal `driver.hxx` (singleton `ghext`, per-patch `AmrCore`); CarpetX since
+  introduced `carpetx.hxx` and closed its internals, and MCNuX migrated — an
+  implementation migration, not a contract change. One consequence is binding on the
+  implementation: the public API does not expose the per-patch `AmrCore`, so the packet
+  container cannot track the driver's `ParGDB`; it owns a copy of the per-level
+  layout and must refresh it (and redistribute) when `GetEpoch()` changes
+  ([particle-container-and-gpu](./particle-container-and-gpu.md) [MCNX-GPU-06]).
+  MCNuX assumes the surface listed under Source of truth remains available.
 - **Assumption: ADMBaseX default centering.** The metric groups declare no
   `CENTERING`, and the driver default is vertex-centered — the same recorded
   assumption as [geodesic-propagation](./geodesic-propagation.md); a change would

@@ -48,9 +48,13 @@ configuration files:
 
 - `CarpetX/CarpetX/configuration.ccl` — the driver's requirements
   (`REQUIRES AMReX IOUtil MPI yaml_cpp zlib` plus `Arith CarpetXRegrid Loop`) and its
-  empty `PROVIDES CarpetX { }` block (a build-order capability, no headers).
-- `CarpetX/ODESolvers/configuration.ccl` — `REQUIRES AMReX CarpetX Subcycling`: the
-  evolution driver the cadence contract hooks pulls in `CarpetX/Subcycling`.
+  empty `PROVIDES CarpetX { }` block (a build-order capability; the driver's public
+  header `carpetx.hxx` is exported through `CarpetX/CarpetX/interface.ccl`).
+- `CarpetX/ODESolvers/configuration.ccl` — `REQUIRES AMReX CarpetX`: the evolution
+  driver the cadence contract hooks.
+- `CarpetX/Arith/configuration.ccl` — `OPTIONAL NSIMD`: Arith's `simd.hxx` includes
+  NSIMD unconditionally and its always-scheduled `Test_cplx` links NSIMD's scalar
+  math, so a configuration without the NSIMD provider fails at link time.
 - `CarpetX/Loop/configuration.ccl`, `CarpetX/TestProlongate/configuration.ccl` — the
   capability idiom precedents (`PROVIDES Loop`; a consumer's bare `REQUIRES CarpetX`).
 - `WeakLibInterp/cactus/thorns/WeakLibInterp/configuration.ccl` — the WeakLibInterp
@@ -123,6 +127,7 @@ outside both thorns; nothing under `specs/` participates in the build.
   ExternalLibraries/AMReX
   ExternalLibraries/HDF5
   ExternalLibraries/MPI
+  ExternalLibraries/NSIMD
   ExternalLibraries/yaml_cpp
   ExternalLibraries/zlib
   CarpetX/ADMBaseX
@@ -132,18 +137,18 @@ outside both thorns; nothing under `specs/` participates in the build.
   CarpetX/HydroBaseX
   CarpetX/Loop
   CarpetX/ODESolvers
-  CarpetX/Subcycling
   CarpetX/TmunuBaseX
   WeakLibInterp/WeakLibInterp
   MCNuX/MCNuX
   MCNuX/TestMCNuX
   ```
 
-  Membership rationale (each line is load-bearing): `CactusBase/IOUtil` and the five
+  Membership rationale (each line is load-bearing): `CactusBase/IOUtil` and the six
   ExternalLibraries providers are required by the CarpetX driver
-  (`AMReX IOUtil MPI yaml_cpp zlib`) and by WeakLibInterp (`HDF5`); `Arith`,
-  `CarpetXRegrid`, `Loop` are the driver's capability chain; `ODESolvers` (with its
-  required `Subcycling`) is the evolution loop the cadence contract of
+  (`AMReX IOUtil MPI yaml_cpp zlib`), by its `Arith` dependency at link time
+  (`NSIMD`), and by WeakLibInterp (`HDF5`); `Arith`,
+  `CarpetXRegrid`, `Loop` are the driver's capability chain; `ODESolvers` is the
+  evolution loop the cadence contract of
   [carpetx-thorn-integration](./carpetx-thorn-integration.md) hooks; `ADMBaseX`,
   `HydroBaseX`, `TmunuBaseX` are the base-thorn interfaces MCNuX reads and
   contributes to; `WeakLibInterp/WeakLibInterp` provides the opacity/EOS capability;

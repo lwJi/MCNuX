@@ -17,6 +17,16 @@ INHERITS: ADMBaseX HydroBaseX
 
 USES INCLUDE HEADER: loop_device.hxx
 
+# CarpetX's public API header: the grid hierarchy, the group MultiFabs and
+# the write scopes of specs/carpetx-thorn-integration.md [MCNX-CTX-01]
+# (CarpetX's internal headers refuse to compile outside the CarpetX thorn).
+USES INCLUDE HEADER: carpetx.hxx
+
+# The driver's regrid epoch: the packet container owns a copy of the grid
+# layout and refreshes it when the epoch moves (src/mcnux_geodesic.cxx).
+CCTK_INT FUNCTION GetEpoch()
+USES FUNCTION GetEpoch
+
 # Transport-cadence diagnostics of specs/carpetx-thorn-integration.md
 # [MCNX-CTX-05]. The counter is an MCNuX-owned grid scalar (no INHERITS is
 # needed: MCNuX both reads and writes its own variable), so that the routines

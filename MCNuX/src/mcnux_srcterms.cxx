@@ -13,13 +13,10 @@
 // deposition — the synthetic list writes one contribution per cell inside a
 // grid loop, so plain += at the point is deterministic).
 
-// TODO: Don't include files from other thorns; create a proper interface
-//
-// The same relative include as mcnux_cadence.cxx (see the rationale there):
-// CarpetX exposes no public capability header for `ghext`, which the
-// conservation-ledger closure diagnostic below walks for its grid-side
-// reduction ([MCNX-CTX-01]).
-#include "../../../CarpetX/CarpetX/src/driver.hxx"
+// CarpetX's public API (<carpetx.hxx>): the conservation-ledger closure
+// diagnostic below walks the patches and levels and reads the source-term
+// MultiFabs through it for its grid-side reduction ([MCNX-CTX-01]).
+#include <carpetx.hxx>
 
 #include "mcnux_srcterms.hxx"
 #include "mcnux_units.hxx"
@@ -159,16 +156,14 @@ namespace {
 // benchmark is unigrid — with mesh refinement, coarse cells covered by finer
 // levels would double-count and the per-cell dV would differ per level.
 double sum_group_component(const int gi, const int comp) {
-  if (!CarpetX::ghext)
-    CCTK_VERROR("MCNuX reached the ledger-closure diagnostic, but the CarpetX "
-                "driver singleton `ghext` is null "
-                "(specs/carpetx-thorn-integration.md [MCNX-CTX-01])");
-
-  constexpr int tl = 0;
   double total = 0.0;
-  for (const auto &patchdata : CarpetX::ghext->patchdata) {
-    for (const auto &leveldata : patchdata.leveldata) {
-      const amrex::MultiFab &mf = *leveldata.groupdata.at(gi)->mfab.at(tl);
+  for (int patch = 0; patch < CarpetX::num_patches(); ++patch) {
+    const int nlevels = CarpetX::num_levels(CarpetX::patch_t{patch});
+    for (int lev = 0; lev < nlevels; ++lev) {
+      const amrex::MultiFab &mf = CarpetX::data(
+          CarpetX::group_t{CarpetX::level_t{CarpetX::patch_t{patch}, lev},
+                           CarpetX::gi_t{gi}},
+          CarpetX::tl_t{0});
       // ReduceSum falls back to a host loop outside GPU launch regions, so
       // the lambda must be host+device (a device-only lambda fails to
       // compile under HIP, where AMReX cannot detect and stub it out).
@@ -271,13 +266,13 @@ extern "C" void MCNuX_LedgerClosure(CCTK_ARGUMENTS) {
   // coordinate cell volume of the (unigrid, single-level — the
   // sum_group_component assumption above) grid times the run's
   // cctk_delta_time, mirroring MCNuX_Emission's own geometry access
-  // (ghext non-null already enforced inside sum_group_component).
+  // (CarpetX::geometry, the public API of <carpetx.hxx>).
   double dVdt;
   if (test_synthetic_deposit) {
     dVdt = synthfix::dV * synthfix::dt;
   } else {
     const amrex::Geometry &geom =
-        CarpetX::ghext->patchdata.at(0).amrcore->Geom(0);
+        CarpetX::geometry(CarpetX::level_t{CarpetX::patch_t{0}, 0});
     const double dV = geom.CellSize(0) * geom.CellSize(1) * geom.CellSize(2);
     dVdt = dV * cctk_delta_time;
   }

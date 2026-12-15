@@ -32,7 +32,7 @@
 // One Redistribute() per patch afterwards (creation writes into the owning
 // cell's own tile, so this is a no-op guard).
 
-#include "mcnux_gather.hxx" // does the CarpetX driver.hxx relative include
+#include "mcnux_gather.hxx" // includes <carpetx.hxx>
 
 #include "mcnux_coefficients.hxx"
 #include "mcnux_deposit.hxx"
@@ -49,7 +49,6 @@
 #include "mcnux_trp.hxx"
 #include "mcnux_units.hxx"
 
-#include <AMReX_AmrParGDB.H> // completes AmrParGDB (mcnux_geodesic.cxx note)
 #include <AMReX_GpuContainers.H>
 #include <AMReX_MultiFab.H>
 #include <AMReX_ParallelDescriptor.H>
@@ -123,7 +122,6 @@ extern "C" void MCNuX_Emission(CCTK_ARGUMENTS) {
   DECLARE_CCTK_ARGUMENTS_MCNuX_Emission;
   DECLARE_CCTK_PARAMETERS;
 
-  require_driver();
 
   // Captured once per step, host side.
   const CoefficientSource src = selected_coefficient_source();
@@ -183,14 +181,18 @@ extern "C" void MCNuX_Emission(CCTK_ARGUMENTS) {
 
   long total_created = 0;
 
+  // The driver hands out the mutable source-term MultiFabs through write
+  // scopes held for the whole walk (mcnux_gather.hxx; this routine declares
+  // no WRITES: on the two groups in schedule.ccl).
+  SourceWriteScopes source_writes(sgroups, "MCNuX_Emission");
+
   for (int patch = 0; patch < num_packet_patches(); ++patch) {
-    const auto &patchdata = CarpetX::ghext->patchdata.at(patch);
     PacketContainer &pc = packet_population(patch);
-    for (const auto &leveldata : patchdata.leveldata) {
-      const int level = leveldata.level;
-      if (level > pc.finestLevel())
-        break;
-      const amrex::Geometry &geom = patchdata.amrcore->Geom(level);
+    const int nlevels = CarpetX::num_levels(CarpetX::patch_t{patch});
+    for (int level = 0; level < nlevels && level <= pc.finestLevel();
+         ++level) {
+      const CarpetX::level_t level_h = level_handle(patch, level);
+      const amrex::Geometry &geom = CarpetX::geometry(level_h);
 
       // Coordinate cell volume (code units) — the deposit/audit
       // normalization pair ([MCNX-HYD-02]: per unit coordinate volume per
@@ -216,15 +218,11 @@ extern "C" void MCNuX_Emission(CCTK_ARGUMENTS) {
       const int di0 = dom_lo[0], dj0 = dom_lo[1], dk0 = dom_lo[2];
 
       // Emission walks GRID boxes (tiling off) of the HydroBaseX rho group
-      // MultiFab — the same BoxArray/DistributionMapping the ParGDB tracks,
-      // so the MFIter box index addresses the matching particle tile (the
-      // box-index reasoning of mcnux_gather.hxx).
-      constexpr int tl = 0;
-      amrex::MultiFab &rho_mf = *leveldata.groupdata.at(hgroups.rho)->mfab.at(tl);
-      amrex::MultiFab &rad_mf =
-          *leveldata.groupdata.at(sgroups.rad_force)->mfab.at(tl);
-      amrex::MultiFab &lep_mf =
-          *leveldata.groupdata.at(sgroups.lepton_source)->mfab.at(tl);
+      // MultiFab — the same BoxArray/DistributionMapping the packet
+      // container's ParGDB is built from, so the MFIter box index addresses
+      // the matching particle tile (the box-index reasoning of
+      // mcnux_gather.hxx).
+      const amrex::MultiFab &rho_mf = group_data(level_h, hgroups.rho);
 
       for (amrex::MFIter mfi(rho_mf, false); mfi.isValid(); ++mfi) {
         const int box = mfi.index();
@@ -245,12 +243,10 @@ extern "C" void MCNuX_Emission(CCTK_ARGUMENTS) {
               patch, level, box);
 
         const VertexMetricGather mgather =
-            make_gather(patchdata, leveldata, mgroups, box);
+            make_gather(level_h, mgroups, box);
         const CellFluidGather fgather =
-            make_fluid_gather(patchdata, leveldata, hgroups, box);
-        const SourceViews views{rad_mf.array(box, 0), rad_mf.array(box, 1),
-                                rad_mf.array(box, 2), rad_mf.array(box, 3),
-                                lep_mf.array(box, 0)};
+            make_fluid_gather(level_h, hgroups, box);
+        const SourceViews views = source_writes.views(level_h, box);
 
         // Flattened (cell) x (species) x (bin) index space of both passes:
         // m = (icell * NUM_SPECIES + s) * nbins + b, icell in x-fastest
@@ -553,9 +549,7 @@ void fill_emission_diag(const EmissionDiagColumns &cols, const int nrows) {
     cols.ec[r] = 0.0;
   }
 
-  for_each_packet_tile_raw([&](const CarpetX::GHExt::PatchData &,
-                               const CarpetX::GHExt::PatchData::LevelData &,
-                               PacketContainer &, const PacketIter &pti) {
+  for_each_packet_tile_raw([&](const CarpetX::level_t, PacketContainer &, const PacketIter &pti) {
     const long np = pti.numParticles();
     if (np == 0)
       return;

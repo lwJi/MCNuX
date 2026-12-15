@@ -76,7 +76,7 @@ AMREX_ROOT="$(resolve_root "${MCNX_AMREX_ROOT:-}" "Src/Particle/AMReX_ParticleTi
   "$PARENT/amrex" "$HOME/docker-workspace/repos/amrex")"
 WARPX_ROOT="$(resolve_root "${MCNX_WARPX_ROOT:-}" "Source/Particles/WarpXParticleContainer.H" \
   "$PARENT/warpx" "$HOME/docker-workspace/repos/warpx")"
-CARPETX_ROOT="$(resolve_root "${MCNX_CARPETX_ROOT:-}" "CarpetX/src/driver.hxx" \
+CARPETX_ROOT="$(resolve_root "${MCNX_CARPETX_ROOT:-}" "CarpetX/src/include/carpetx.hxx" \
   "$PARENT/CarpetX" "$HOME/docker-workspace/repos/CarpetX")"
 FLESH_ROOT="$(resolve_root "${MCNX_FLESH_ROOT:-}" "lib/sbin/RunTestUtils.pl" \
   "$PARENT/flesh" "$HOME/docker-workspace/EinsteinToolkit/Cactus/repos/flesh")"

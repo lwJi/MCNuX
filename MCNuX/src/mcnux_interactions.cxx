@@ -45,7 +45,7 @@
 // creation + removal — live logical keys pairwise distinct, ids in range,
 // bit 63 of the logical key clear, no retired key ever reappears.
 
-#include "mcnux_gather.hxx" // does the CarpetX driver.hxx relative include
+#include "mcnux_gather.hxx" // includes <carpetx.hxx>
 
 #include "mcnux_coefficients.hxx"
 #include "mcnux_deposit.hxx"
@@ -66,7 +66,6 @@
 #include "mcnux_trp.hxx"
 #include "mcnux_units.hxx"
 
-#include <AMReX_AmrParGDB.H> // completes AmrParGDB (mcnux_geodesic.cxx note)
 #include <AMReX_GpuContainers.H>
 #include <AMReX_MultiFab.H>
 #include <AMReX_Particle.H>
@@ -119,7 +118,6 @@ extern "C" void MCNuX_EpisodeDriver(CCTK_ARGUMENTS) {
   DECLARE_CCTK_ARGUMENTS_MCNuX_EpisodeDriver;
   DECLARE_CCTK_PARAMETERS;
 
-  require_driver();
 
   // Captured once per step, host side (the mcnux_emission.cxx shape). The
   // table slot is a RangedTableCoefficients with default (null) views —
@@ -169,10 +167,13 @@ extern "C" void MCNuX_EpisodeDriver(CCTK_ARGUMENTS) {
       test_stats_scatterbox ? scatterbox_num_slots : 0, 0.0);
   double *const sb_ptr = test_stats_scatterbox ? sb_dev.data() : nullptr;
 
-  for_each_packet_tile_raw([&](const CarpetX::GHExt::PatchData &patchdata,
-                               const CarpetX::GHExt::PatchData::LevelData
-                                   &leveldata,
-                               PacketContainer &, const PacketIter &pti) {
+  // The driver hands out the mutable source-term MultiFabs through write
+  // scopes held for the whole walk (mcnux_gather.hxx; this routine declares
+  // no WRITES: on the two groups in schedule.ccl).
+  SourceWriteScopes source_writes(sgroups, "MCNuX_EpisodeDriver");
+
+  for_each_packet_tile_raw([&](const CarpetX::level_t level, PacketContainer &,
+                               const PacketIter &pti) {
     const long np = pti.numParticles();
     if (np == 0)
       return;
@@ -181,9 +182,9 @@ extern "C" void MCNuX_EpisodeDriver(CCTK_ARGUMENTS) {
     // Both gathers of the episode: the trilinear vertex metric ([MCNX-GEO-03])
     // and the one-cell fluid state ([MCNX-INT-05]), built for this tile's box.
     const VertexMetricGather mgather =
-        make_gather(patchdata, leveldata, mgroups, pti);
+        make_gather(level, mgroups, pti);
     const CellFluidGather fgather =
-        make_fluid_gather(patchdata, leveldata, hgroups, pti);
+        make_fluid_gather(level, hgroups, pti);
 
     // Cell light-crossing time of the [MCNX-TRP-04] alpha selection: code
     // units with c = 1, so Dt_c = min_d dx_d. Uniform over the tile (one
@@ -192,24 +193,16 @@ extern "C" void MCNuX_EpisodeDriver(CCTK_ARGUMENTS) {
     const double trp_dt_c =
         std::min(fgather.dx[0], std::min(fgather.dx[1], fgather.dx[2]));
 
-    // Source views of the SAME box: CarpetX builds the group MultiFabs on
-    // the AmrCore's BoxArray/DistributionMapping — the ones the ParGDB
-    // tracks — so the particle iterator's box index addresses the matching
-    // grid fab (the box-index reasoning of mcnux_gather.hxx; first deposit
-    // from a packet-tile walk).
-    constexpr int tl = 0;
-    amrex::MultiFab &rad_mf =
-        *leveldata.groupdata.at(sgroups.rad_force)->mfab.at(tl);
-    amrex::MultiFab &lep_mf =
-        *leveldata.groupdata.at(sgroups.lepton_source)->mfab.at(tl);
-    const int box = pti.index();
-    const SourceViews views{rad_mf.array(box, 0), rad_mf.array(box, 1),
-                            rad_mf.array(box, 2), rad_mf.array(box, 3),
-                            lep_mf.array(box, 0)};
+    // Source views of the SAME box: every group MultiFab of the level
+    // shares the BoxArray/DistributionMapping the packet container's ParGDB
+    // is built from, so the particle iterator's box index addresses the
+    // matching grid fab (the box-index reasoning of mcnux_gather.hxx; first
+    // deposit from a packet-tile walk).
+    const SourceViews views = source_writes.views(level, pti.index());
 
     // Coordinate cell volume (code units) — the deposit/audit normalization
     // pair with dt_step ([MCNX-HYD-02]/[MCNX-HYD-05]; NEVER the cgs pair).
-    const amrex::Geometry &geom = patchdata.amrcore->Geom(leveldata.level);
+    const amrex::Geometry &geom = CarpetX::geometry(level);
     const double dV = geom.CellSize(0) * geom.CellSize(1) * geom.CellSize(2);
 
     amrex::ParallelFor(np, [=] AMREX_GPU_DEVICE(long ip) noexcept {
@@ -570,14 +563,11 @@ extern "C" void MCNuX_IdContractCheck(CCTK_ARGUMENTS) {
   DECLARE_CCTK_ARGUMENTS_MCNuX_IdContractCheck;
   DECLARE_CCTK_PARAMETERS;
 
-  require_driver();
 
   // Gather every live packet's raw idcpu word to the host (tile SoA vectors
   // live in device memory on a GPU build).
   std::vector<std::uint64_t> raw;
-  for_each_packet_tile_raw([&](const CarpetX::GHExt::PatchData &,
-                               const CarpetX::GHExt::PatchData::LevelData &,
-                               PacketContainer &, const PacketIter &pti) {
+  for_each_packet_tile_raw([&](const CarpetX::level_t, PacketContainer &, const PacketIter &pti) {
     const auto &idcpu =
         pti.GetParticleTile().GetStructOfArrays().GetIdCPUData();
     const std::size_t n0 = raw.size();
@@ -675,7 +665,6 @@ extern "C" void MCNuX_StatsBeam(CCTK_ARGUMENTS) {
   DECLARE_CCTK_ARGUMENTS_MCNuX_StatsBeam;
   DECLARE_CCTK_PARAMETERS;
 
-  require_driver();
 
   constexpr int expected_rows = 2;
   const int nrows = diag_array_size("MCNuX::mcnux_stats_beam_diag");
@@ -702,8 +691,7 @@ extern "C" void MCNuX_StatsBeam(CCTK_ARGUMENTS) {
     // Slab length along the beam: the far x face minus the seed plane, on
     // the patch-0 level-0 geometry (single-patch unigrid benchmark; the
     // driver's escape predicate uses the same ProbLo/ProbHi).
-    const amrex::Geometry &geom =
-        CarpetX::ghext->patchdata.at(0).amrcore->Geom(0);
+    const amrex::Geometry &geom = CarpetX::geometry(level_handle(0, 0));
     const double L_code = geom.ProbHi(0) - beam_x0;
     const double kappa_code = opacity_cgs_to_code(kappa_a0[0]);
     if (!(kappa_code > 0.0) || !(L_code > 0.0))
@@ -775,7 +763,6 @@ extern "C" void MCNuX_StatsScatterbox(CCTK_ARGUMENTS) {
   DECLARE_CCTK_ARGUMENTS_MCNuX_StatsScatterbox;
   DECLARE_CCTK_PARAMETERS;
 
-  require_driver();
 
   constexpr int expected_rows = 5;
   const int nrows = diag_array_size("MCNuX::mcnux_stats_scatterbox_diag");

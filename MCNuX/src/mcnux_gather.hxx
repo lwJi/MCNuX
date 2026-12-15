@@ -8,23 +8,21 @@
 // loop (mcnux_emission.cxx) and later packet operators reuse ONE copy
 // (never duplicated).
 //
-// Driver access follows the [MCNX-CTX-01] idiom of mcnux_cadence.cxx: the
-// per-patch AmrCore and per-level group MultiFabs are reached through the
-// CarpetX singleton `ghext`; grid data is read only through amrex::Array4
-// views of groups declared in the calling routines' READS: clauses
-// ([MCNX-CTX-04]).
+// Driver access follows the [MCNX-CTX-01] idiom: the grid hierarchy and the
+// per-(patch, level, group) MultiFabs are reached through CarpetX's public
+// API header <carpetx.hxx> (CarpetX::num_patches/num_levels/geometry/data);
+// grid data is read only through amrex::Array4 views of groups declared in
+// the calling routines' READS: clauses ([MCNX-CTX-04]), and written only
+// through a CarpetX::write scope (SourceWriteScopes below).
 //
 // This header deliberately carries NO static_asserts: it is CarpetX-facing
 // glue (the driver include below), not portable constexpr math. It is still
 // #included from stub.cxx per the every-shared-header idiom so that it is
 // compiled on every build.
 
-// TODO: Don't include files from other thorns; create a proper interface
-//
-// The same relative include as mcnux_cadence.cxx (see the rationale there):
-// CarpetX exposes no public capability header for `ghext`.
-#include "../../../CarpetX/CarpetX/src/driver.hxx"
+#include <carpetx.hxx>
 
+#include "mcnux_deposit.hxx"  // SourceGroups, SourceViews
 #include "mcnux_fluid.hxx"    // CellFluidGather
 #include "mcnux_geodesic.hxx" // VertexMetricGather
 #include "mcnux_particles.hxx"
@@ -33,15 +31,27 @@
 
 #include <cctk.h>
 
+#include <vector>
+
 namespace MCNuX {
 
-inline void require_driver() {
-  if (!CarpetX::ghext)
-    CCTK_VERROR("MCNuX reached a packet operator, but the CarpetX driver "
-                "singleton `ghext` is null. MCNuX accesses grid data and the "
-                "particle hierarchy through the driver's native AMReX objects "
-                "(specs/carpetx-thorn-integration.md [MCNX-CTX-01]) and cannot "
-                "run without them.");
+// ---------------------------------------------------------------------------
+// Driver handles  (CarpetX public API, <carpetx.hxx>)
+// ---------------------------------------------------------------------------
+// Every CarpetX call below refuses with a CCTK_VERROR on a stale or
+// out-of-range handle and outside the driver's SetupGH..Shutdown window, so
+// no MCNuX-side null/extent guard is needed.
+
+constexpr CarpetX::tl_t current_tl{0};
+
+inline CarpetX::level_t level_handle(const int patch, const int level) {
+  return CarpetX::level_t{CarpetX::patch_t{patch}, level};
+}
+
+// The current-time-level MultiFab of group `gi` on `level`, read-only.
+inline const amrex::MultiFab &group_data(const CarpetX::level_t level,
+                                         const int gi) {
+  return CarpetX::data(CarpetX::group_t{level, CarpetX::gi_t{gi}}, current_tl);
 }
 
 // ---------------------------------------------------------------------------
@@ -90,20 +100,18 @@ using PacketIter = amrex::ParIterSoA<PIdx::nattribs, IntIdx::nattribs>;
 // ---------------------------------------------------------------------------
 
 // The gather functor for one grid box: the ADMBaseX views of the box
-// (CarpetX builds the group MultiFabs on the AmrCore's BoxArray and
-// DistributionMapping — the ones the ParGDB tracks — so a particle
-// iterator's box index and a grid MFIter's box index both address the
-// matching fab) plus the level geometry.
-inline VertexMetricGather
-make_gather(const CarpetX::GHExt::PatchData &patchdata,
-            const CarpetX::GHExt::PatchData::LevelData &leveldata,
-            const MetricGroups &groups, const int box) {
-  constexpr int tl = 0;
+// (every group MultiFab of a level shares the level's BoxArray and
+// DistributionMapping — the ones the packet container's ParGDB is built
+// from, mcnux_geodesic.cxx — so a particle iterator's box index and a grid
+// MFIter's box index both address the matching fab) plus the level geometry.
+inline VertexMetricGather make_gather(const CarpetX::level_t level,
+                                      const MetricGroups &groups,
+                                      const int box) {
   VertexMetricGather gather{};
-  gather.metric = leveldata.groupdata.at(groups.metric)->mfab.at(tl)->array(box);
-  gather.lapse = leveldata.groupdata.at(groups.lapse)->mfab.at(tl)->array(box);
-  gather.shift = leveldata.groupdata.at(groups.shift)->mfab.at(tl)->array(box);
-  const amrex::Geometry &geom = patchdata.amrcore->Geom(leveldata.level);
+  gather.metric = group_data(level, groups.metric).const_array(box);
+  gather.lapse = group_data(level, groups.lapse).const_array(box);
+  gather.shift = group_data(level, groups.shift).const_array(box);
+  const amrex::Geometry &geom = CarpetX::geometry(level);
   for (int d = 0; d < 3; ++d) {
     gather.prob_lo[d] = geom.ProbLo(d);
     gather.prob_hi[d] = geom.ProbHi(d);
@@ -112,28 +120,24 @@ make_gather(const CarpetX::GHExt::PatchData &patchdata,
   return gather;
 }
 
-inline VertexMetricGather
-make_gather(const CarpetX::GHExt::PatchData &patchdata,
-            const CarpetX::GHExt::PatchData::LevelData &leveldata,
-            const MetricGroups &groups, const PacketIter &pti) {
-  return make_gather(patchdata, leveldata, groups, pti.index());
+inline VertexMetricGather make_gather(const CarpetX::level_t level,
+                                      const MetricGroups &groups,
+                                      const PacketIter &pti) {
+  return make_gather(level, groups, pti.index());
 }
 
 // The fluid-gather functor for one grid box: the four HydroBaseX ccc views
 // of the box plus the level geometry (same box-index reasoning as
 // make_gather above).
-inline CellFluidGather
-make_fluid_gather(const CarpetX::GHExt::PatchData &patchdata,
-                  const CarpetX::GHExt::PatchData::LevelData &leveldata,
-                  const HydroGroups &groups, const int box) {
-  constexpr int tl = 0;
+inline CellFluidGather make_fluid_gather(const CarpetX::level_t level,
+                                         const HydroGroups &groups,
+                                         const int box) {
   CellFluidGather gather{};
-  gather.rho = leveldata.groupdata.at(groups.rho)->mfab.at(tl)->array(box);
-  gather.vel = leveldata.groupdata.at(groups.vel)->mfab.at(tl)->array(box);
-  gather.temperature =
-      leveldata.groupdata.at(groups.temperature)->mfab.at(tl)->array(box);
-  gather.ye = leveldata.groupdata.at(groups.ye)->mfab.at(tl)->array(box);
-  const amrex::Geometry &geom = patchdata.amrcore->Geom(leveldata.level);
+  gather.rho = group_data(level, groups.rho).const_array(box);
+  gather.vel = group_data(level, groups.vel).const_array(box);
+  gather.temperature = group_data(level, groups.temperature).const_array(box);
+  gather.ye = group_data(level, groups.ye).const_array(box);
+  const amrex::Geometry &geom = CarpetX::geometry(level);
   for (int d = 0; d < 3; ++d) {
     gather.prob_lo[d] = geom.ProbLo(d);
     gather.dx[d] = geom.CellSize(d);
@@ -141,29 +145,84 @@ make_fluid_gather(const CarpetX::GHExt::PatchData &patchdata,
   return gather;
 }
 
-inline CellFluidGather
-make_fluid_gather(const CarpetX::GHExt::PatchData &patchdata,
-                  const CarpetX::GHExt::PatchData::LevelData &leveldata,
-                  const HydroGroups &groups, const PacketIter &pti) {
-  return make_fluid_gather(patchdata, leveldata, groups, pti.index());
+inline CellFluidGather make_fluid_gather(const CarpetX::level_t level,
+                                         const HydroGroups &groups,
+                                         const PacketIter &pti) {
+  return make_fluid_gather(level, groups, pti.index());
 }
+
+// ---------------------------------------------------------------------------
+// Source-term write scopes
+// ---------------------------------------------------------------------------
+
+// The CarpetX::write scopes a self-walking (level-mode) depositor holds on
+// MCNuX::rad_force and MCNuX::lepton_source for the duration of its walk:
+// one pair per (patch, level), opened in the constructor and closed (RAII)
+// when the object dies. The public API hands out a mutable MultiFab only
+// through such a scope, and a scope cannot coexist with the scheduler's own
+// (a WRITES: clause opens one) — so a routine holding this object declares
+// READS: but no WRITES: on the two groups in schedule.ccl; the scope is its
+// write declaration ([MCNX-CTX-04]).
+//
+// Deposits ACCUMULATE into the zeroed variables ([MCNX-HYD-03] zero-then-add),
+// so each scope promises exactly the regions valid when it opens: CarpetX
+// keeps promised data, leaves the validity bits unchanged, and scans the
+// promised regions for poison/NaN when the scope closes.
+class SourceWriteScopes {
+public:
+  SourceWriteScopes(const SourceGroups &groups, const char *const what) {
+    const auto open = [&](const CarpetX::level_t level, const int gi) {
+      const CarpetX::group_t group{level, CarpetX::gi_t{gi}};
+      CarpetX::valid_t keep = CarpetX::make_valid_all();
+      for (int vi = 0; vi < CarpetX::numvars(group); ++vi)
+        keep &= CarpetX::valid(group, current_tl, CarpetX::vi_t{vi});
+      return CarpetX::write(group, current_tl, keep, what);
+    };
+    const int npatches = CarpetX::num_patches();
+    patches_.resize(npatches);
+    for (int patch = 0; patch < npatches; ++patch) {
+      const int nlevels = CarpetX::num_levels(CarpetX::patch_t{patch});
+      patches_[patch].reserve(nlevels);
+      for (int lev = 0; lev < nlevels; ++lev) {
+        const CarpetX::level_t level = level_handle(patch, lev);
+        patches_[patch].push_back(Pair{open(level, groups.rad_force),
+                                       open(level, groups.lepton_source)});
+      }
+    }
+  }
+
+  // The deposit views of one box of `level` (rad_force components 0..3,
+  // lepton_source component 0).
+  SourceViews views(const CarpetX::level_t level, const int box) {
+    Pair &pair = patches_.at(level.patch().index()).at(level.index());
+    amrex::MultiFab &rad = pair.rad_force.mfab();
+    amrex::MultiFab &lep = pair.lepton_source.mfab();
+    return SourceViews{rad.array(box, 0), rad.array(box, 1), rad.array(box, 2),
+                       rad.array(box, 3), lep.array(box, 0)};
+  }
+
+private:
+  struct Pair {
+    CarpetX::write_t rad_force, lepton_source;
+  };
+  std::vector<std::vector<Pair> > patches_;
+};
 
 // ---------------------------------------------------------------------------
 // Packet-tile walkers
 // ---------------------------------------------------------------------------
 
 // Walk every particle tile of the population, raw form:
-// f(patchdata, leveldata, pc, pti) — callers build the gathers they need.
+// f(level, pc, pti), level a CarpetX::level_t — callers build the gathers
+// they need.
 template <class F> void for_each_packet_tile_raw(F &&f) {
   for (int patch = 0; patch < num_packet_patches(); ++patch) {
-    const auto &patchdata = CarpetX::ghext->patchdata.at(patch);
     PacketContainer &pc = packet_population(patch);
-    for (const auto &leveldata : patchdata.leveldata) {
-      const int level = leveldata.level;
-      if (level > pc.finestLevel())
-        break;
-      for (PacketIter pti(pc, level); pti.isValid(); ++pti)
-        f(patchdata, leveldata, pc, pti);
+    const int nlevels = CarpetX::num_levels(CarpetX::patch_t{patch});
+    for (int lev = 0; lev < nlevels && lev <= pc.finestLevel(); ++lev) {
+      const CarpetX::level_t level = level_handle(patch, lev);
+      for (PacketIter pti(pc, lev); pti.isValid(); ++pti)
+        f(level, pc, pti);
     }
   }
 }
@@ -171,13 +230,10 @@ template <class F> void for_each_packet_tile_raw(F &&f) {
 // Walk every particle tile of the population: f(pc, level, pti, gather).
 template <class F>
 void for_each_packet_tile(const MetricGroups &groups, F &&f) {
-  for_each_packet_tile_raw(
-      [&](const CarpetX::GHExt::PatchData &patchdata,
-          const CarpetX::GHExt::PatchData::LevelData &leveldata,
-          PacketContainer &pc, const PacketIter &pti) {
-        f(pc, leveldata.level, pti,
-          make_gather(patchdata, leveldata, groups, pti));
-      });
+  for_each_packet_tile_raw([&](const CarpetX::level_t level,
+                               PacketContainer &pc, const PacketIter &pti) {
+    f(pc, level.index(), pti, make_gather(level, groups, pti));
+  });
 }
 
 // ---------------------------------------------------------------------------
