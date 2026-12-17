@@ -62,7 +62,8 @@
 //     and tabulated nu_x emission is identically zero.
 //   * NO table residency/loading layer: the view bundle below is a dumb,
 //     trivially-copyable aggregate of pointers and extents, filled by the
-//     caller (selftest fixtures today; a residency layer later).
+//     caller (mcnux_table_residency.hxx for the run's tables, the selftest
+//     fixtures for theirs).
 //   * NO caching: the nu_x kappa_s calls iso_evaluate twice per query
 //     (opacity-eos-evaluation.md:325-329 allows "none").
 //

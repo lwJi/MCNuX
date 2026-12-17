@@ -136,11 +136,14 @@ STRING iso_table_path "Path of the weaklib isoenergetic-scattering opacity table
   ".*" :: "path of an HDF5 file; empty means not set"
 } ""
 
-# Load-only fixture of agent_scripts/gate_paramcheck.sh: loads the tables with
-# no consumer on. Effective only with opacity_source = "table"; it relaxes
-# none of the table guards in MCNuX_ParamCheck.
+# Fixture of agent_scripts/gate_paramcheck.sh: loads the tables and uploads
+# them to the device ([MCNX-GPU-09]) with no consumer on. Together with
+# test_synthetic_packets it also checks, every step, that table coefficients
+# evaluated in packet kernels are bitwise equal to host references. Effective
+# only with opacity_source = "table"; it relaxes none of the table guards in
+# MCNuX_ParamCheck.
 
-BOOLEAN test_table_load "Load the weaklib tables even if no transport operator consumes them" STEERABLE=NEVER
+BOOLEAN test_table_load "Load and upload the weaklib tables even if no transport operator consumes them" STEERABLE=NEVER
 {
 } "no"
 

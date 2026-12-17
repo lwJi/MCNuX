@@ -1,6 +1,7 @@
 // The once-per-run load of the baseline weaklib tables ([MCNX-GPU-08] of
 // specs/particle-container-and-gpu.md), and the owner of the loaded content
-// behind host_baseline_tables().
+// behind host_baseline_tables(). Once validated, the content is uploaded to
+// the device ([MCNX-GPU-09], mcnux_table_residency.cxx) and released here.
 //
 // Scheduled at CCTK_PARAMCHECK: CarpetX traverses that bin exactly once, on a
 // fresh start and on recovery alike, before any grid exists — so a bad table
@@ -12,6 +13,8 @@
 // reader call here may therefore depend on the rank.
 
 #include "mcnux_table_load.hxx"
+
+#include "mcnux_table_residency.hxx"
 
 #include <AMReX_ParallelDescriptor.H>
 
@@ -156,6 +159,14 @@ extern "C" void MCNuX_LoadTables(CCTK_ARGUMENTS) {
              "count %d, extents (E,moment,rho,T,Ye) %s, path %s",
              iso.count, iso.opens, detail::num_species_loaded(tables.iso),
              extents_string(tables.iso.nPoints).c_str(), iso_src.path.c_str());
+
+  {
+    const HostTableViews host = host_table_views(tables);
+    if (test_table_load && test_synthetic_packets)
+      record_parity_references(tables, host.views);
+    upload_baseline_tables(host.views);
+  }
+  g_host_tables.reset();
 }
 
 } // namespace MCNuX

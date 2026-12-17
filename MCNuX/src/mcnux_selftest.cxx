@@ -383,6 +383,17 @@
 //                           nonfinite_offset}     [MCNX-GPU-08] (malformed
 //                                                 tables that the readers
 //                                                 accept)
+// 184..185  tblres.{values_offsets, axes}         [MCNX-GPU-09] (resident
+//                                                 content equals the reader's,
+//                                                 log10 nodes for the opacity
+//                                                 axes; exact)
+// 186       tblres.parity.pure_function           [MCNX-GPU-09] (in-kernel
+//                                                 coefficients on resident
+//                                                 views == host evaluation,
+//                                                 bitwise, all species)
+// 187       tblres.parity.wli_kernels             [MCNX-OPA-01] (the same
+//                                                 values == WeakLibInterp
+//                                                 _Point kernels, bitwise)
 //
 // Tiers, per specs/README.md and the tolerance discussion in mcnux_units.hxx:
 //   * exact   — pass requires a measured error of identically 0 (KATs, the
@@ -567,6 +578,12 @@ void run_battery(Battery &b) {
   // synthetic host tables are accepted, and each injected defect is rejected
   // for its own reason.
   append_table_load_rows(b);
+
+  // Rows 184..187 — the device residency of specs/particle-container-and-gpu.md
+  // [MCNX-GPU-09] (and the kernel parity of [MCNX-OPA-01]) through
+  // mcnux_table_residency.hxx: synthetic tables are uploaded, the host copies
+  // overwritten, and the resident content read back and evaluated in a kernel.
+  append_table_residency_rows(b);
 }
 
 // Size of the MCNuX::mcnux_selftest array as declared in interface.ccl.

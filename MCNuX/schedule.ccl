@@ -12,8 +12,8 @@ SCHEDULE MCNuX_ParamCheck AT CCTK_PARAMCHECK
   OPTIONS: global
 } "Abort when CarpetX subcycling is enabled (MCNuX transport is single-rate)"
 
-# Once-per-run load of the baseline weaklib tables
-# (specs/particle-container-and-gpu.md [MCNX-GPU-08]), only in runs that
+# Once-per-run load and device upload of the baseline weaklib tables
+# (specs/particle-container-and-gpu.md [MCNX-GPU-08], [MCNX-GPU-09]), only in runs that
 # select the table source and have something to load it for. CCTK_PARAMCHECK is
 # the one bin CarpetX traverses exactly once on both fresh starts and
 # recoveries: BASEGRID repeats on regrid, and INITIAL is skipped on recovery.
@@ -27,7 +27,7 @@ if (CCTK_EQUALS(opacity_source, "table") && (enable_emission || enable_interacti
   {
     LANG: C
     OPTIONS: global
-  } "Read and validate the baseline weaklib tables, aborting on any failure"
+  } "Read, validate and upload the baseline weaklib tables, aborting on any failure"
 }
 
 # Unit self-test battery of specs/verification-suite-design.md [MCNX-VER-06]
@@ -445,6 +445,22 @@ if (test_fluid_gather)
     READS: MCNuX::mcnux_fluid_diag(everywhere)
     WRITES: MCNuX::mcnux_fluid_diag(everywhere)
   } "Refresh the per-packet fluid-gather diagnostic table after the push"
+}
+
+# Residency parity of [MCNX-GPU-09]/[MCNX-OPA-01]
+# (specs/particle-container-and-gpu.md) on the run's own tables, for
+# agent_scripts/gate_paramcheck.sh. In the step rather than at startup, so that
+# it runs in the kernels of real packets and shows that the tables stay
+# resident. Global mode, and no READS:/WRITES: clauses, since only packet tiles
+# are visited and no grid data is touched.
+
+if (CCTK_EQUALS(opacity_source, "table") && test_table_load && test_synthetic_packets)
+{
+  SCHEDULE MCNuX_TableResidencyCheck IN MCNuX_TransportStep AFTER MCNuX_GeodesicPush
+  {
+    LANG: C
+    OPTIONS: global
+  } "Compare table coefficients in packet kernels bitwise with host references"
 }
 
 # The named, empty-by-default extension group (the TmunuBaseX_AddToTmunu

@@ -42,9 +42,10 @@
 // lowest tabulated density" is singular, but the view bundle carries three
 // density axes (EmAb/Iso log10-stored, EOS raw). rho_min is the MAX of the
 // three lower bounds — conservative: below the floor, NO table can be
-// touched. In the production table set the three coincide (the .h5ls
-// snapshots, opacity-eos-evaluation.md:78-89). rho_min is table-derived at
-// runtime: no parameter, no new physical-constant literal.
+// touched. In the production table set the three are bitwise identical
+// (1660.5390009964894 g/cm^3, as logged by mcnux_table_residency.cxx in the
+// table_load_ok run of agent_scripts/gate_paramcheck.sh). rho_min is
+// table-derived at runtime: no parameter, no new physical-constant literal.
 //
 // Also here: the [MCNX-OPA-07] EOS-inversion error-protocol consumption
 // helper (inversion_usable). The wrappers of mcnux_opacity.hxx already

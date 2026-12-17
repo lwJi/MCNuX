@@ -5,7 +5,8 @@
 // specs/particle-container-and-gpu.md; species axis [MCNX-OPA-08] of
 // specs/opacity-eos-evaluation.md): the bundle of the three loaded tables and
 // one structural validator per table. The scheduled load and the bundle's
-// owner live in mcnux_table_load.cxx.
+// owner live in mcnux_table_load.cxx; the device copy is the business of
+// mcnux_table_residency.hxx.
 //
 // The WeakLibInterp readers check dataset presence, ranks and most lengths;
 // they do not check the species count, the second species' dataset size, axis
@@ -36,9 +37,10 @@ struct HostBaselineTables {
   wli::io::HostScatIsoTable iso;
 };
 
-// The run's loaded host tables: engaged once MCNuX_LoadTables has run, empty
-// in a run that needs no tables. About 0.9 GB per rank for the production
-// set, so whoever uploads the content to the device should reset() it.
+// The run's loaded host tables. Engaged only inside MCNuX_LoadTables, which
+// releases them (about 0.9 GB per rank for the production set) once they are
+// resident on the device; use resident_table_coefficients() of
+// mcnux_table_residency.hxx at run time.
 std::optional<HostBaselineTables> &host_baseline_tables();
 
 // On-disk names of the EOS dependent variables the baseline assembly consumes.

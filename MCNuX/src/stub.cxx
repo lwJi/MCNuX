@@ -20,6 +20,7 @@
 #include "mcnux_table_coeffs.hxx"
 #include "mcnux_table_load.hxx"
 #include "mcnux_table_range.hxx"
+#include "mcnux_table_residency.hxx"
 #include "mcnux_tetrad.hxx"
 #include "mcnux_trp.hxx"
 #include "mcnux_units.hxx"

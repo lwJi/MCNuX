@@ -114,6 +114,7 @@ void append_trp_select_rows(Battery &b);     // rows 162..165
 void append_stats_beam_rows(Battery &b);     // rows 166..169
 void append_stats_scatterbox_rows(Battery &b); // rows 170..173
 void append_table_load_rows(Battery &b);     // rows 174..183
+void append_table_residency_rows(Battery &b); // rows 184..187
 
 } // namespace MCNuX
 

@@ -9,7 +9,10 @@
 #     with the emission loop;
 # and the table load of MCNuX_LoadTables:
 #   - [MCNX-GPU-08], [MCNX-OPA-08]: a missing or structurally malformed
-#     weaklib table, and exactly one load per table in a valid run.
+#     weaklib table, and exactly one load per table in a valid run;
+#   - [MCNX-GPU-09], [MCNX-OPA-01]: that run uploads the tables once, and in
+#     every step the coefficients evaluated in packet kernels are bitwise equal
+#     to the host evaluation and to the WeakLibInterp kernels.
 # For each, the rejected parameter file must abort at CCTK_PARAMCHECK with
 # that guard's own error, and the identical file with one parameter flipped
 # must run. The table-load cases need the production tables under
@@ -203,21 +206,24 @@ if [ -r "$tables/wl-EOS-SFHo-15-25-50.h5" ] &&
   if check_run table_load_ok 'MCNuX transport step 2:' \
        'MCNuX loaded EOS table: load count 1, file opens 1,' \
        'MCNuX loaded EmAb table: load count 1, file opens 1, species count 2,' \
-       'MCNuX loaded Iso table: load count 1, file opens 1, species count 2,'
+       'MCNuX loaded Iso table: load count 1, file opens 1, species count 2,' \
+       'MCNuX uploaded baseline tables: upload count 1,' \
+       'MCNuX table residency parity at iteration 2: 8 packets, 18 points, 0 mismatches'
   then
     for table in EOS EmAb Iso; do
       check_once table_load_ok "MCNuX loaded $table table:" || rc=1
     done
+    check_once table_load_ok 'MCNuX uploaded baseline tables:' || rc=1
   else
     rc=1
   fi
 else
-  skipped="; valid and malformed table loads skipped (no tables)"
+  skipped="; valid and malformed table loads and residency parity skipped (no tables)"
   echo "- table_load_emab_abort, table_load_iso_abort, table_load_ok: skipped (no tables in $tables)"
 fi
 
 if [ "$rc" -eq 0 ]; then
-  echo "✓ gate paramcheck (MCNX-CTX-06, MCNX-GPU-10, fixture collision, MCNX-GPU-08$skipped)"
+  echo "✓ gate paramcheck (MCNX-CTX-06, MCNX-GPU-10, fixture collision, MCNX-GPU-08, MCNX-GPU-09$skipped)"
 else
   echo "✗ gate paramcheck failed — logs: $outdir/<parfile name>.log" >&2
 fi
