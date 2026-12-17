@@ -3,8 +3,6 @@
 # Non-harness gate for MCNuX's startup aborts. The MCNuX_ParamCheck guards:
 #   - specs/carpetx-thorn-integration.md [MCNX-CTX-06] ("Paramcheck guard
 #     (exact)"): CarpetX::use_subcycling = yes;
-#   - specs/particle-container-and-gpu.md [MCNX-GPU-10]: the table coefficient
-#     source combined with the relabeled scheme;
 #   - the packet-id collision ([MCNX-GPU-04]) of the synthetic packet seeder
 #     with the emission loop;
 # and the table load of MCNuX_LoadTables:
@@ -17,16 +15,18 @@
 #     independent neutral-current estimate.
 # For each guard, the rejected parameter file must abort at CCTK_PARAMCHECK with
 # that guard's own error, and the identical file with one parameter flipped
-# must run. Interactions and emission with the table source are no longer
-# guarded, so they are checked by valid runs only: they consume the resident
+# must run. Interactions, emission and the relabeled scheme with the table source
+# are not guarded, so they are checked by valid runs only: they consume the resident
 # tables, scatter with a closing ledger ([MCNX-HYD-05]), never absorb or emit a
 # nu_x, report their range clamps and repeat exactly
 # ([MCNX-GPU-10], [MCNX-GPU-11], [MCNX-OPA-05]). Emission must also use
 # the table's own energy grid and leave cells below the tabulated densities
-# dark ([MCNX-PKT-03], [MCNX-OPA-06]).
+# dark ([MCNX-PKT-03], [MCNX-OPA-06]). The relabeled scheme must keep
+# kappa_a' Dt_c <= xi in every cell ([MCNX-TRP-04]), and with alpha fixed to 1 it
+# must reproduce the explicit run exactly ([MCNX-TRP-05]).
 #
-# The table-load, table-interaction and table-emission cases need the production
-# tables under $HOME/Datas/wl_tables (agent_scripts/sandbox/setup.sh), except for
+# The table-load, table-interaction, table-emission and table-relabeling cases
+# need the production tables under $HOME/Datas/wl_tables (agent_scripts/sandbox/setup.sh), except for
 # the missing-file abort; without them (CI) the rest is reported as skipped.
 #
 # This cannot be a Cactus regression test (specs/verification-suite-design.md:
@@ -260,7 +260,7 @@ check_absorbed_species() { # <name>
   echo "✓ $name: $3 electron-type packets absorbed, no nu_x"
 }
 
-# The created packets of table_emission_ok, against the energy nodes logged when
+# The created packets of table_emission_ok and table_relabeled_ok, against the energy nodes logged when
 # the tables were read and against the output tables. Numbers are printed with
 # 17 digits, so equality here is equality of the doubles.
 check_created_packets() { # <name>
@@ -326,6 +326,15 @@ check_created_packets() { # <name>
   echo "✓ $name: $result"
 }
 
+# Two finished runs must have the same files and the same episode, emission and
+# clamp lines.
+same_output() { # <name> <other name>; file differences go to $outdir/<other>.diff
+  diff -r "$outdir/$1" "$outdir/$2" > "$outdir/$2.diff" 2>&1 &&
+    [ "$(episode_lines "$1")" = "$(episode_lines "$2")" ] &&
+    [ "$(emission_lines "$1")" = "$(emission_lines "$2")" ] &&
+    [ "$(clamp_lines "$1")" = "$(clamp_lines "$2")" ]
+}
+
 # Run the parfile a second time: its files and its episode, emission and clamp
 # lines must not change. Keeps the first run as <name>.first{,.log}.
 check_repeatable() { # <name>
@@ -342,27 +351,74 @@ check_repeatable() { # <name>
     tail -20 "$outdir/$name.log"
     return 1
   fi
-  if ! diff -r "$outdir/$first" "$outdir/$name" > "$outdir/$name.diff" 2>&1 ||
-     [ "$(episode_lines "$first")" != "$(episode_lines "$name")" ] ||
-     [ "$(emission_lines "$first")" != "$(emission_lines "$name")" ] ||
-     [ "$(clamp_lines "$first")" != "$(clamp_lines "$name")" ]; then
+  if ! same_output "$first" "$name"; then
     echo "✗ $name: two runs differ (files: $outdir/$name.diff; logs: $first.log, $name.log)"
     return 1
   fi
   echo "✓ $name: two runs are identical"
 }
 
+# [MCNX-TRP-05]: the relabeled run with alpha fixed to 1 against the explicit run,
+# both already made. The explicit run must have both event types, or the
+# comparison would not test the event law.
+check_alpha_one() { # <explicit name> <alpha = 1 name>
+  local explicit="$1" one="$2" scatterings absorptions
+  local keys='^[[:space:]]*\(MCNuX::trapped_scheme\|MCNuX::trp_alpha_fixed\|IO::out_dir\)[[:space:]]*='
+  if [ "$(settings "$explicit" | grep -v "$keys")" \
+       != "$(settings "$one" | grep -v "$keys")" ]; then
+    echo "✗ $explicit / $one: gate parfiles differ in more than the scheme, the fixed alpha and the output directory"
+    return 1
+  fi
+  if ! settings "$explicit" | grep -q '^MCNuX::trapped_scheme = "explicit"$' ||
+     ! settings "$one" | grep -q '^MCNuX::trapped_scheme = "relabeled"$' ||
+     ! settings "$one" | grep -q '^MCNuX::trp_alpha_fixed = 1\.0$'; then
+    echo "✗ $explicit / $one: not an explicit run and a relabeled run with alpha = 1"
+    return 1
+  fi
+  scatterings=$(episode_total "$explicit" 'scattering events')
+  absorptions=$(episode_total "$explicit" 'absorption events')
+  if [ "$scatterings" -lt 1 ] || [ "$absorptions" -lt 1 ]; then
+    echo "✗ $explicit: $scatterings scattering and $absorptions absorption events (expected at least 1 of each)"
+    return 1
+  fi
+  if ! ls "$outdir/$explicit"/*.tsv > /dev/null 2>&1; then
+    echo "✗ $explicit: no TSV output to compare"
+    return 1
+  fi
+  if ! same_output "$explicit" "$one"; then
+    echo "✗ $one: differs from the explicit run (files: $outdir/$one.diff; logs: $explicit.log, $one.log)"
+    return 1
+  fi
+  echo "✓ $one: identical to $explicit ($scatterings scattering, $absorptions absorption events)"
+}
+
+# [MCNX-TRP-04]: on the initial leg and in each of the two steps, no cell may
+# exceed the parfile's xi or deviate from the selection rule, and the rule must
+# have relabeled something (min alpha < 1).
+check_alpha_bound() { # <name>
+  local name="$1" xi result
+  xi=$(settings "$name" | sed -n 's/^MCNuX::trp_xi *= *//p')
+  if ! result=$(sed -n "s/.*MCNuX alpha selection: max kappa_a' Dt_c \([^ ]*\) (xi [^)]*), violating cells \([^,]*\), alpha-mismatch cells \([^,]*\), min alpha \(.*\)/\1 \2 \3 \4/p" \
+         "$outdir/$name.log" |
+       awk -v xi="$xi" '
+         { lines++
+           # Negated, so that a NaN fails.
+           if (!($1 + 0 > 0 && $1 + 0 <= xi + 0) || $1 !~ /^[0-9]/ ||
+               $2 != "0" || $3 != "0" || !($4 + 0 > 0 && $4 + 0 < 1))
+             bad++
+           last = "max kappa_a'\'' Dt_c " $1 ", min alpha " $4 }
+         END { print lines + 0 " checks, " bad + 0 " failed; xi " xi ", " last
+               exit !(lines == 3 && bad + 0 == 0) }'); then
+    echo "✗ $name: alpha selection: $result (expected 3 checks, 0 failed)"
+    return 1
+  fi
+  echo "✓ $name: alpha selection: $result"
+}
+
 # [MCNX-CTX-06] single-rate pin.
 gate_case 'CarpetX::use_subcycling' \
   subcycling_yes 'MCNuX requires CarpetX::use_subcycling = no' \
   subcycling_no
-
-# [MCNX-GPU-10] table-mode guard of the combination that does not meet the
-# relaxation criteria (a)-(d) yet. Once it does, its guard must be relaxed and
-# its case here becomes a table-mode run, as for interactions and emission below.
-gate_case 'MCNuX::opacity_source' \
-  table_relabeled_abort 'MCNuX::trapped_scheme = "relabeled" requires MCNuX::opacity_source = "analytic": the relabeling must act on emission and event sampling together' \
-  table_relabeled_ok 'MCNuX transport step 2:'
 
 # Fixture collision: the synthetic seeder's hard-coded packet ids against the
 # ids of emitted packets.
@@ -451,6 +507,41 @@ if [ -r "$tables/wl-EOS-SFHo-15-25-50.h5" ] &&
     rc=1
   fi
 
+  # [MCNX-TRP-05] the same run through the relabeled branch with alpha = 1.
+  one=table_alpha_one_ok
+  rm -rf "${outdir:?}/$one"
+  if check_run "$one" 'MCNuX transport step 2:' 'MCNuX emission step 1: created'; then
+    check_alpha_one table_emission_ok "$one" || rc=1
+  else
+    rc=1
+  fi
+
+  # [MCNX-TRP-04], [MCNX-GPU-10] the relabeled scheme with the table source and
+  # the alpha-selection rule.
+  smoke=table_relabeled_ok
+  rm -rf "${outdir:?}/$smoke"
+  if check_run "$smoke" 'MCNuX transport step 2:' \
+       'MCNuX emission step 1: created' 'MCNuX ledger closure'; then
+    for table in EOS EmAb Iso; do
+      check_once "$smoke" "MCNuX loaded $table table:" || rc=1
+    done
+    check_once "$smoke" 'MCNuX uploaded baseline tables:' || rc=1
+    check_created_packets "$smoke" || rc=1
+    check_clamps "$smoke" 'E 0, rho 0, T 0, Ye 0' || rc=1
+    check_alpha_bound "$smoke" || rc=1
+    if [ "$(episode_total "$smoke" 'episodes')" -lt 1 ]; then
+      echo "✗ $smoke: no episodes in its log"
+      rc=1
+    fi
+    if [ "$(emission_lines "$smoke")" = "$(emission_lines table_emission_ok)" ]; then
+      echo "✗ $smoke: creates the same packets as the explicit run table_emission_ok"
+      rc=1
+    fi
+    check_repeatable "$smoke" || rc=1
+  else
+    rc=1
+  fi
+
   # [MCNX-GPU-11] with Ye above its axis everywhere, the count pass clamps once
   # per (cell, species, bin) and step, and every episode of the driver and of the
   # creation-step remainder once.
@@ -471,12 +562,12 @@ if [ -r "$tables/wl-EOS-SFHo-15-25-50.h5" ] &&
     rc=1
   fi
 else
-  skipped="; valid and malformed table loads, residency parity, table interactions and table emission skipped (no tables)"
-  echo "- table_load_emab_abort, table_load_iso_abort, table_load_ok, table_interactions_ok, table_interactions_clamp_ok, table_emission_ok, table_emission_clamp_ok: skipped (no tables in $tables)"
+  skipped="; valid and malformed table loads, residency parity, table interactions, table emission and table relabeling skipped (no tables)"
+  echo "- table_load_emab_abort, table_load_iso_abort, table_load_ok, table_interactions_ok, table_interactions_clamp_ok, table_emission_ok, table_alpha_one_ok, table_relabeled_ok, table_emission_clamp_ok: skipped (no tables in $tables)"
 fi
 
 if [ "$rc" -eq 0 ]; then
-  echo "✓ gate paramcheck (MCNX-CTX-06, MCNX-GPU-10, fixture collision, MCNX-GPU-08, MCNX-GPU-09, MCNX-GPU-11, MCNX-OPA-04, MCNX-PKT-03$skipped)"
+  echo "✓ gate paramcheck (MCNX-CTX-06, MCNX-GPU-10, fixture collision, MCNX-GPU-08, MCNX-GPU-09, MCNX-GPU-11, MCNX-OPA-04, MCNX-PKT-03, MCNX-TRP-04, MCNX-TRP-05$skipped)"
 else
   echo "✗ gate paramcheck failed — logs: $outdir/<parfile name>.log" >&2
 fi

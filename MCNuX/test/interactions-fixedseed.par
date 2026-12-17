@@ -98,9 +98,8 @@ MCNuX::run_selftests = no
 MCNuX::rng_seed = 1296518744
 MCNuX::E_p = 10.0
 
-# Analytic coefficient source (table mode is forbidden with both loops
-# active), nu_e in all three channels, other species inert (see the tuning
-# note in the header).
+# Analytic coefficient source (the harness has no weaklib tables), nu_e in all
+# three channels, other species inert (see the tuning note in the header).
 MCNuX::opacity_source = "analytic"
 MCNuX::kappa_a0[0] = 4.0e-5
 MCNuX::kappa_s0[0] = 5.0e-5

@@ -249,9 +249,8 @@ BOOLEAN enable_interactions "Run the sampling-episode driver (interaction compet
 # tallies remain the actual packet events. alpha per (cell, species, energy
 # bin) comes from the [MCNX-TRP-04] selection rule (trp_xi below) unless
 # trp_alpha_fixed overrides it. STEERABLE=NEVER: the drivers capture the
-# scheme once at startup (TrpParams of mcnux_trp.hxx). MCNuX_ParamCheck
-# forbids "relabeled" with opacity_source = "table": that combination is not
-# verified yet ([MCNX-GPU-10]).
+# scheme once at startup (TrpParams of mcnux_trp.hxx). Both schemes work with
+# either opacity_source.
 
 KEYWORD trapped_scheme "Trapped-regime treatment (specs/trapped-regime-treatment.md [MCNX-TRP-01/02])" STEERABLE=NEVER
 {

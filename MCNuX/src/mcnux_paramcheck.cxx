@@ -32,18 +32,6 @@ extern "C" void MCNuX_ParamCheck(CCTK_ARGUMENTS) {
         "specs/carpetx-thorn-integration.md [MCNX-CTX-06]). Set "
         "CarpetX::use_subcycling = no, or deactivate the MCNuX thorn.");
 
-  // Trapped-regime guard (specs/trapped-regime-treatment.md [MCNX-TRP-02]).
-  // Emission and the episode driver each evaluate the resident tables, but the
-  // table source is relaxed one combination at a time ([MCNX-GPU-10]), and the
-  // relabeled scheme on table coefficients has not been verified yet.
-  if (CCTK_EQUALS(trapped_scheme, "relabeled") &&
-      CCTK_EQUALS(opacity_source, "table"))
-    CCTK_VERROR(
-        "MCNuX::trapped_scheme = \"relabeled\" requires "
-        "MCNuX::opacity_source = \"analytic\": the relabeling must act on "
-        "emission and event sampling together ([MCNX-TRP-02]), and that is "
-        "not yet verified with the weaklib tables ([MCNX-GPU-10]). Use the "
-        "analytic coefficient source, or keep the explicit scheme.");
   // The alpha check ([MCNX-TRP-04]) tests the selection rule, which only the
   // relabeled scheme without a fixed alpha uses; a fixed alpha may exceed the
   // bound legitimately.

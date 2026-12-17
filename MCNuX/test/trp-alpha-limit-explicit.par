@@ -20,8 +20,9 @@
 # (mcnux_emission.cxx, eta' enters packet_count) and the episode driver's
 # event sampling (mcnux_interactions.cxx, kappa_a'/kappa_s' enter the
 # interaction-time draw and channel competition). The analytic (gray)
-# coefficient source is mandatory (paramcheck forbids the relabeled scheme
-# with opacity_source = "table"), nu_e only, other species inert.
+# coefficient source is a choice (the harness and CI have no weaklib tables;
+# agent_scripts/gate_paramcheck.sh compares a table-mode pair), nu_e only, other
+# species inert.
 #
 # Event chain per iteration is the interactions-fixedseed.par precedent:
 # MCNuX_EpisodeDriver (episode loop over the live population), then
@@ -96,9 +97,8 @@ MCNuX::trapped_scheme = "explicit"
 MCNuX::rng_seed = 1296518744
 MCNuX::E_p = 10.0
 
-# Analytic coefficient source (mandatory for the relabeled sibling:
-# paramcheck forbids it with the tables), nu_e in all three channels, other species
-# inert (see the tuning note in the header).
+# Analytic coefficient source (the harness has no weaklib tables), nu_e in all
+# three channels, other species inert (see the tuning note in the header).
 MCNuX::opacity_source = "analytic"
 MCNuX::kappa_a0[0] = 4.0e-5
 MCNuX::kappa_s0[0] = 5.0e-5
