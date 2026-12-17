@@ -355,6 +355,16 @@ constexpr double creation_time(double u_time, double t_n, double dt) noexcept {
   return map_uniform_to_interval(u_time, t_n, dt);
 }
 
+// The coordinate time a packet created at creation_time(u_time, t_n, dt) has
+// left in its creation step, t_n + dt - t_create, over which it participates
+// in transport ([MCNX-PKT-03], [MCNX-INT-02] episode point 1). Independent of
+// t_n, so it is formed without one (no cancellation against a large t_n, and
+// no dependence on whether cctk_time is already t_n + dt). In (0, dt]: u = 0
+// gives exactly dt, and u < 1 keeps it strictly positive.
+constexpr double creation_remainder(double u_time, double dt) noexcept {
+  return dt - creation_time(u_time, 0.0, dt);
+}
+
 // ---------------------------------------------------------------------------
 // Compile-time verification (the constexpr half of the T14a test surface;
 // the runtime half pins the same fixtures as golden rows in the
@@ -475,6 +485,23 @@ constexpr bool creation_mapping_holds() noexcept {
          creation_time(0.5, 10.0, 0.5) == 10.25;
 }
 
+// Creation-step remainder: exact endpoints, t_create + remainder == t_n + dt
+// on binary fixtures, and strict positivity at the largest u below 1 for
+// power-of-two and other dt alike.
+constexpr bool creation_remainder_holds() noexcept {
+  constexpr double u_below_one = 1.0 - 0x1p-53; // largest double < 1
+  for (const double u : {0.0, 0.25, 0.5, 0.875})
+    if (creation_time(u, 10.0, 0.5) + creation_remainder(u, 0.5) != 10.5)
+      return false;
+  return creation_remainder(0.0, 0.125) == 0.125 &&
+         creation_remainder(0.0, 0.1) == 0.1 &&
+         creation_remainder(0.5, 0.125) == 0.0625 &&
+         creation_remainder(0.5, 0.1) == 0.05 &&
+         creation_remainder(u_below_one, 0.125) > 0.0 &&
+         creation_remainder(u_below_one, 0.1) > 0.0 &&
+         creation_remainder(u_below_one, 0.3) > 0.0;
+}
+
 } // namespace detail
 
 static_assert(draw_k_creation_pos_x == 0u && draw_k_creation_pos_y == 1u &&
@@ -526,6 +553,9 @@ static_assert(detail::energy_bin_grid_holds(),
               "[E[b], E[b+1]], N-1 bins on N nodes), dE_b = E[b+1] - E[b] "
               "exactly, center/width/eta_b arithmetic exact on a non-uniform "
               "fixture");
+static_assert(detail::creation_remainder_holds(),
+              "[MCNX-PKT-03] the creation-step remainder is t_n + dt - "
+              "t_create, in (0, dt]");
 static_assert(detail::creation_mapping_holds(),
               "[MCNX-PKT-03] uniform -> physical creation mapping: u = 0 "
               "maps exactly onto the lower endpoint (cell lo / t_n), the map "

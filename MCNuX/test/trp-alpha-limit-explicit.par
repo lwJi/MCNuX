@@ -26,6 +26,7 @@
 # Event chain per iteration is the interactions-fixedseed.par precedent:
 # MCNuX_EpisodeDriver (episode loop over the live population), then
 # MCNuX_IdContractCheck ([MCNX-GPU-04]), then MCNuX_Emission (creation),
+# including each new packet's episodes over the rest of its creation step,
 # then MCNuX_LedgerClosure ([MCNX-HYD-05], any failing channel aborts).
 # Synthetic fixtures stay off (hard-forbidden with the real contributors).
 #
@@ -38,9 +39,10 @@
 # what must fit) over the 4 emission steps (eta_scale[1] = eta_scale[2] = 0:
 # no nu_e_bar/nu_x creation, id budget tight); kappa_s0[0] = 5.0e-5 cm^-1
 # (mean free time ~0.135) and kappa_a0[0] (mean free time ~0.17) against
-# dt = 0.125 give 4 scattering events and 3 absorptions among the created
-# packets within cctk_itlast = 4 (no escapes: the 3 all-zero final rows are
-# exactly the 3 absorptions). Both event channels plus creation were
+# dt = 0.125 give 7 scattering events and 6 absorptions among the created
+# packets within cctk_itlast = 4 (3 of the absorptions in the packet's own
+# creation step; no escapes: the 6 all-zero final rows are exactly the 6
+# absorptions). Both event channels plus creation were
 # confirmed fired from the episode-driver/emission log lines of the capture
 # run, not assumed.
 #

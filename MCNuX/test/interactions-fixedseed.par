@@ -25,7 +25,9 @@
 # removing the packet whole (id value retired, never reissued) — then
 # MCNuX_IdContractCheck asserts the [MCNX-GPU-04] contract over creation AND
 # removal, then MCNuX_Emission creates new packets (NextID-issued ids,
-# emission deltas deposited), then MCNuX_LedgerClosure audits the per-step
+# emission deltas deposited) and runs each through the same episode loop from
+# its creation time to the end of the step ([MCNX-PKT-03], [MCNX-INT-02]),
+# then MCNuX_LedgerClosure audits the per-step
 # five-channel balance with the event side folded from BOTH per-step audits
 # (emission_step_audit() + interaction_step_audit()) against the grid sum
 # times the real dV*dt = 0.25^3 * 0.125; any failing channel aborts the run.
@@ -54,10 +56,11 @@
 # the TOTAL ever issued is what must fit) over the 4 emission steps
 # (eta_scale[1] = eta_scale[2] = 0: no nu_e_bar/nu_x creation, id budget
 # tight); kappa_s0[0] = 5.0e-5 cm^-1 (mean free time ~0.135) and kappa_a0[0]
-# (mean free time ~0.17) against dt = 0.125 give 2 scattering and 4
-# absorption events among the created packets within cctk_itlast = 4. All
-# three channels were confirmed fired from the episode-driver log lines of
-# the capture run, not assumed.
+# (mean free time ~0.17) against dt = 0.125 give 7 scattering and 5
+# absorption events among the created packets within cctk_itlast = 4; 3 of the
+# absorptions happen in the packet's own creation step, so those packets never
+# show a live row. All three channels were confirmed fired from the episode
+# log lines of the capture run, not assumed.
 #
 # ODESolvers must be active: ADMBaseX and HydroBaseX initial data are both
 # scheduled IN ODESolvers_Initial, and the driver reads metric and fluid.

@@ -24,9 +24,15 @@
 #     the 10 MeV bin center, 0.5 for 20 MeV — bin-center exactness and the
 #     weight law of [MCNX-PKT-03]), species index 0/1/2 (all three present),
 #     event counter 0.
-#   * MCNuX::mcnux_packet_diag — the continuous half: position uniform in the
-#     creation cell, lower momentum p_i = nu_code n_hat_i on flat static
-#     data, p_t = -nu_code with nu the MeV->code-converted bin center.
+#   * MCNuX::mcnux_creation_diag — the continuous half at creation: position
+#     uniform in the creation cell, lower momentum p_i = nu_code n_hat_i on
+#     flat static data, and the time left in the step, cr_dt_rem = dt - u_time
+#     dt.
+#   * MCNuX::mcnux_packet_diag — the continuous half at the END of the step:
+#     the creation position advanced by the free-streaming remainder push
+#     ([MCNX-PKT-03]), pk_x^i = cr_x^i + cr_dt_rem * cr_p_i/|cr_p|, with the
+#     creation momentum unchanged and p_t = -nu_code, nu the
+#     MeV->code-converted bin center.
 #   * MCNuX::mcnux_ledger_diag — the [MCNX-HYD-05] five-channel closure
 #     verdict, lg_pass = 1 on every channel (corroborating evidence that the
 #     deposited ledger deltas match the realized packet set).
@@ -44,14 +50,13 @@
 # run-twice bitwise identity ([MCNX-RNG-06]): at capture the parfile was run
 # twice and every output TSV byte-compared identical; (c) the existing
 # selftest wrapper-vs-u() rows of mcnux_selftest_emission.cxx. The k = 3
-# creation-time draw is consumed by the pinned map but not stored (the
-# packet state carries no creation time), so "time" is drawn-but-not-asserted
-# here — deliberately no time observable is invented.
+# creation-time draw is observed through cr_dt_rem (the packet state itself
+# stores no time).
 #
 # The analytic-mode energy grid is the pinned fixture grid of
 # mcnux_emission.cxx: nodes {5, 15, 25} MeV -> 2 bins, centers 10 and
-# 20 MeV. No geodesic push runs (test_synthetic_packets is forbidden with
-# enable_emission), so created packets keep their creation state.
+# 20 MeV. The only motion is the creation-step remainder push inside
+# MCNuX_Emission.
 #
 # ODESolvers must be active: ADMBaseX and HydroBaseX initial data are both
 # scheduled IN ODESolvers_Initial, and the emission loop reads metric and
@@ -138,11 +143,12 @@ IO::out_fileinfo = "axis labels"
 
 CarpetX::out_metadata = no
 
-# The golden data: the per-packet identity table, the per-packet state
-# table, and the five-channel ledger-closure verdict table, one file per
-# iteration.
+# The golden data: the per-packet identity table, the per-packet creation
+# and end-of-step state tables, and the five-channel ledger-closure verdict
+# table, one file per iteration.
 CarpetX::out_tsv_vars = "
     MCNuX::mcnux_packet_diag
     MCNuX::mcnux_emission_diag
+    MCNuX::mcnux_creation_diag
     MCNuX::mcnux_ledger_diag
 "

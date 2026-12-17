@@ -149,15 +149,17 @@ struct LedgerAudit {
 LedgerAudit &emission_step_audit();
 
 // The per-step event-side audit of the episode driver ([MCNX-HYD-05] event
-// side, interaction events): reset and refilled once per transport step by
-// MCNuX_EpisodeDriver (mcnux_interactions.cxx, which defines it) from the
-// SAME pre-negation LedgerDelta values it deposits, with the identical
+// side, interaction events): reset once per transport step by
+// MCNuX_EpisodeDriver (mcnux_interactions.cxx, which defines it) and filled
+// by fold_episode_audit (mcnux_advance.hxx) from two passes over disjoint
+// packets — the driver's own, and later in the step the creation-step
+// remainder episodes of MCNuX_Emission, which accumulate and never reset —
+// from the SAME pre-negation LedgerDelta values it deposits, with the identical
 // code-unit dV/dt normalization pair. Separate from emission_step_audit()
-// above — the two contributors own their accumulators independently (never
-// mutate the other's). Consumed by MCNuX_LedgerClosure (mcnux_srcterms.cxx),
+// above, which holds creation events only. Consumed by MCNuX_LedgerClosure (mcnux_srcterms.cxx),
 // which folds it into its event-side total each step alongside the emission
-// audit (a provable no-op when MCNuX_EpisodeDriver has not run: the
-// accumulator is zero-initialized and only MCNuX_EpisodeDriver writes it).
+// audit (a provable no-op in interaction-free runs: the accumulator is
+// zero-initialized and both passes are gated on enable_interactions).
 LedgerAudit &interaction_step_audit();
 
 // The [MCNX-HYD-05] closure tolerance: relative 1e-13 per step (the

@@ -1,3 +1,4 @@
+#include "mcnux_advance.hxx"
 #include "mcnux_coefficients.hxx"
 #include "mcnux_deposit.hxx"
 #include "mcnux_emission.hxx"

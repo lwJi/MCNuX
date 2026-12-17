@@ -351,7 +351,8 @@ if (test_id_contract)
 # Escape-tally diagnostic of specs/particle-container-and-gpu.md
 # [MCNX-GPU-05] (parameter-gated by MCNuX::test_escape_tallies; the
 # `escape-freestream` benchmark): mirror the run-cumulative per-species
-# escape tallies (fed always-on by the push/episode-driver escape sites)
+# escape tallies (fed always-on by the push, episode-driver, and
+# creation-step remainder escape sites)
 # into the MCNuX::mcnux_escape_diag table. The AT initial leg writes the
 # zero baseline (no transport has run; the accumulator is zero-initialized);
 # the in-step leg runs AFTER MCNuX_AddToSourceTerms (the MCNuX_LedgerClosure
@@ -453,9 +454,12 @@ SCHEDULE GROUP MCNuX_AddToSourceTerms IN MCNuX_TransportStep AFTER MCNuX_ZeroSou
 # grid boxes itself; like MCNuX_EpisodeDriver it declares its source-term
 # writes through a CarpetX::write scope rather than WRITES: clauses. Note
 # the ordering consequence recorded at the group
-# declaration above: MCNuX_GeodesicPush (when active) runs BEFORE this
-# group, so packets created at step n receive their first push at step
-# n + 1.
+# declaration above: MCNuX_GeodesicPush / MCNuX_EpisodeDriver run BEFORE this
+# group and never see the packets created in the same step, so the routine
+# itself advances each new packet from its creation time to the end of the
+# step ([MCNX-PKT-03], [MCNX-INT-02]) — by sampling episodes with
+# enable_interactions, by the plain push otherwise — including those
+# episodes' deposits and any escapes.
 
 if (enable_emission)
 {
@@ -478,14 +482,15 @@ if (enable_emission)
 
 # Emission diagnostic (parameter-gated by MCNuX::test_emission, meaningful
 # only with enable_emission; the `emit-smoke` benchmark): mirror the created
-# population into the per-packet golden table after the emission contributor
+# population into the per-packet golden tables, and every packet's creation
+# state into mcnux_creation_diag, after the emission contributor
 # has run. The AT initial leg fills the empty-population (all-zero) table so
 # iteration-0 output is defined (the FluidGatherDiag precedent); modes
 # mirror the seed/push pair ([MCNX-CTX-03]).
 
 if (enable_emission && test_emission)
 {
-  STORAGE: mcnux_packet_diag mcnux_emission_diag
+  STORAGE: mcnux_packet_diag mcnux_emission_diag mcnux_creation_diag
 
   SCHEDULE MCNuX_EmissionDiag AT initial AFTER ODESolvers_Initial
   {
@@ -496,6 +501,7 @@ if (enable_emission && test_emission)
     READS: ADMBaseX::shift(everywhere)
     WRITES: MCNuX::mcnux_packet_diag(everywhere)
     WRITES: MCNuX::mcnux_emission_diag(everywhere)
+    WRITES: MCNuX::mcnux_creation_diag(everywhere)
   } "Fill the per-packet diagnostic tables (initial data: empty population)"
 
   SCHEDULE MCNuX_EmissionDiag IN MCNuX_AddToSourceTerms AFTER MCNuX_Emission
@@ -509,6 +515,8 @@ if (enable_emission && test_emission)
     WRITES: MCNuX::mcnux_packet_diag(everywhere)
     READS: MCNuX::mcnux_emission_diag(everywhere)
     WRITES: MCNuX::mcnux_emission_diag(everywhere)
+    READS: MCNuX::mcnux_creation_diag(everywhere)
+    WRITES: MCNuX::mcnux_creation_diag(everywhere)
   } "Mirror the emitted packet population into the diagnostic tables"
 }
 
@@ -575,8 +583,10 @@ if (test_synthetic_deposit)
 # emission_step_audit() (with enable_emission — populated by MCNuX_Emission
 # IN MCNuX_AddToSourceTerms, which this routine is ordered after), and the
 # episode driver's per-step audit interaction_step_audit() (with
-# enable_interactions — populated by MCNuX_EpisodeDriver, which runs BEFORE
-# MCNuX_AddToSourceTerms), so both audits are complete when read. Global
+# enable_interactions — reset and populated by MCNuX_EpisodeDriver, which runs
+# BEFORE MCNuX_AddToSourceTerms, then added to by MCNuX_Emission's
+# creation-step remainder episodes), so both audits are complete when read.
+# Global
 # mode: one verdict per transport step, the routine
 # walks the patches/levels itself ([MCNX-CTX-03]); the READS: on the source
 # groups and the WRITES: on the verdict table are the complete grid-variable

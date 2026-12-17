@@ -18,25 +18,37 @@
 // of [MCNX-HYD-03] and automatic LedgerClosure coverage), which is ordered
 // AFTER MCNuX_TransportObserver — so the observer has already incremented
 // the counter and the 0-based transport-step index of the [MCNX-PKT-05]
-// cell draws is n = *transport_step_count - 1. MCNuX_GeodesicPush (when
-// active) runs BEFORE this group, so packets created at step n receive
-// their first full-dt push at step n + 1 (their creation-time draw u_time
-// is consumed by the pinned map but currently unused: the packet state
-// stores no time).
+// cell draws is n = *transport_step_count - 1. MCNuX_GeodesicPush /
+// MCNuX_EpisodeDriver run BEFORE this group and so never see the packets
+// created in the same step.
+//
+// Creation-step remainder ([MCNX-PKT-03], [MCNX-INT-02]): a packet takes part
+// in transport from its creation time t_create = t_n + u_time dt to the end of
+// the step. Right after each box's fill kernel a second kernel therefore
+// advances exactly the new slots by their own creation_remainder(u_time, dt)
+// through the shared per-packet code of mcnux_advance.hxx: the episode loop
+// (first episode e = 1, starting at t_create) when enable_interactions is
+// set, the plain geodesic push otherwise. Remainder-episode events deposit
+// with the FULL-step dt like every other event and accumulate into
+// interaction_step_audit(); emission_step_audit() stays creation-only. The
+// packet state stores no time: from the next step on the packet is an
+// ordinary pre-existing one.
 //
 // Append idiom (no in-repo precedent; WarpX exemplar
 // warpx/Source/Particles/ParticleCreation/AddParticles.cpp,
 // SmartUtils.H): count kernel -> exclusive scan -> host-side contiguous id
 // reservation via ParticleType::NextID (monotonic from 1, never reused,
 // unique per rank) -> tile resize -> fill kernel at slot old + offset + j.
-// One Redistribute() per patch afterwards (creation writes into the owning
-// cell's own tile, so this is a no-op guard).
+// One Redistribute() per patch afterwards re-homes the packets the remainder
+// pass moved and compacts the ones it removed.
 
 #include "mcnux_gather.hxx" // includes <carpetx.hxx>
 
+#include "mcnux_advance.hxx"
 #include "mcnux_coefficients.hxx"
 #include "mcnux_deposit.hxx"
 #include "mcnux_emission.hxx"
+#include "mcnux_escape.hxx"
 #include "mcnux_fluid.hxx"
 #include "mcnux_interactions.hxx" // opacity_cgs_to_code (alpha selection)
 #include "mcnux_particles.hxx"
@@ -60,6 +72,7 @@
 #include <cctk_Parameters.h>
 
 #include <algorithm>
+#include <array>
 #include <cstdint>
 #include <vector>
 
@@ -113,6 +126,16 @@ LedgerAudit g_emission_audit{};
 constexpr int stats_stride = 5;
 constexpr int stats_num_slots = NUM_SPECIES * stats_stride;
 double g_stats_accum[stats_num_slots] = {};
+
+// ---------------------------------------------------------------------------
+// Creation-state record  (MCNuX::mcnux_creation_diag)
+// ---------------------------------------------------------------------------
+// Run-cumulative host record of every packet's state AT creation, before the
+// remainder pass moves it: {id, dt_rem, x, y, z, px, py, pz}. Filled only
+// under test_emission (the fill kernel sees a null pointer otherwise);
+// mirrored by MCNuX_EmissionDiag below. Rows outlive the packet.
+constexpr int creation_width = 8;
+std::vector<std::array<double, creation_width> > g_creation_record;
 
 } // namespace
 
@@ -179,6 +202,16 @@ extern "C" void MCNuX_Emission(CCTK_ARGUMENTS) {
       test_stats_emission ? stats_num_slots : 0, 0.0);
   double *const stats_ptr = test_stats_emission ? stats_dev.data() : nullptr;
 
+  // Remainder-pass accumulators (mcnux_advance.hxx), one of each shared by
+  // every box's kernel: the escape slots always, the episode audit only with
+  // interactions on.
+  amrex::Gpu::DeviceVector<double> esc_dev(escape_num_slots, 0.0);
+  double *const esc_ptr = esc_dev.data();
+  amrex::Gpu::DeviceVector<double> ep_audit_dev(
+      enable_interactions ? episode_audit_num_slots : 0, 0.0);
+  double *const ep_audit_ptr =
+      enable_interactions ? ep_audit_dev.data() : nullptr;
+
   long total_created = 0;
 
   // The driver hands out the mutable source-term MultiFabs through write
@@ -208,7 +241,8 @@ extern "C" void MCNuX_Emission(CCTK_ARGUMENTS) {
       const double dt_s = dt * time_code_to_cgs;
       // Cell light-crossing time of the [MCNX-TRP-04] alpha selection: code
       // units with c = 1, so Dt_c = min_d dx_d, uniform over the level.
-      // Consumed only on the relabeled branch of the count pass.
+      // Consumed only on the relabeled branches (the count pass and the
+      // remainder episodes).
       const double trp_dt_c = std::min(
           geom.CellSize(0), std::min(geom.CellSize(1), geom.CellSize(2)));
 
@@ -350,6 +384,17 @@ extern "C" void MCNuX_Emission(CCTK_ARGUMENTS) {
         const amrex::Long *const counts_c = counts.data();
         const amrex::Long *const offs_c = offsets.data();
 
+        // Per-packet creation-step remainder, indexed by the packet's ordinal
+        // in the box: written by the fill pass, consumed by the remainder
+        // pass. The creation-state staging rows exist only under
+        // test_emission (null pointer otherwise).
+        amrex::Gpu::DeviceVector<double> remainder_dev(total);
+        double *const remainder_ptr = remainder_dev.data();
+        amrex::Gpu::DeviceVector<double> creation_dev(
+            test_emission ? total * creation_width : 0);
+        double *const creation_ptr =
+            test_emission ? creation_dev.data() : nullptr;
+
         // -------------------------------------------------------------
         // Fill pass: per created packet, the pinned six-draw creation map
         // and the [MCNX-PKT-03/04] initialization chain; deposit + audit.
@@ -404,9 +449,10 @@ extern "C" void MCNuX_Emission(CCTK_ARGUMENTS) {
             const double z = creation_position(
                 cu.u_pos_z, fgather.prob_lo[2] + k * fgather.dx[2],
                 fgather.dx[2]);
-            // cu.u_time is consumed by the pinned draw map (k = 3) but its
-            // value is currently unused: the packet state stores no
-            // creation time, and the full-dt push begins next step.
+            // Creation time (the k = 3 draw): kept only as the time left in
+            // this step, the remainder pass's budget.
+            const double dt_rem = creation_remainder(cu.u_time, dt);
+            remainder_ptr[ord] = dt_rem;
 
             // Direction/momentum chain of [MCNX-PKT-04], metric sampled at
             // the packet's creation position.
@@ -451,6 +497,18 @@ extern "C" void MCNuX_Emission(CCTK_ARGUMENTS) {
             ptd.m_idcpu[slot] =
                 amrex::SetParticleIDandCPU(amrex::Long(id), myproc);
 
+            if (creation_ptr != nullptr) {
+              double *const row = creation_ptr + ord * creation_width;
+              row[0] = double(id);
+              row[1] = dt_rem;
+              row[2] = x;
+              row[3] = y;
+              row[4] = z;
+              row[5] = cm.px;
+              row[6] = cm.py;
+              row[7] = cm.pz;
+            }
+
             // Deposit + audit from the SAME pre-negation LedgerDelta, with
             // the SAME code-unit (dV, dt) pair ([MCNX-HYD-05] pairing).
             const LedgerDelta d =
@@ -470,18 +528,52 @@ extern "C" void MCNuX_Emission(CCTK_ARGUMENTS) {
         });
         amrex::Gpu::streamSynchronize();
 
+        if (creation_ptr != nullptr) {
+          std::vector<double> rows(std::size_t(total) * creation_width);
+          amrex::Gpu::copy(amrex::Gpu::deviceToHost, creation_dev.begin(),
+                           creation_dev.end(), rows.begin());
+          for (amrex::Long r = 0; r < total; ++r) {
+            std::array<double, creation_width> rec;
+            std::copy_n(rows.begin() + r * creation_width, creation_width,
+                        rec.begin());
+            g_creation_record.push_back(rec);
+          }
+        }
+
+        // -------------------------------------------------------------
+        // Remainder pass: advance exactly the slots just filled, each from
+        // its creation time to the end of the step. Slots below old_np hold
+        // packets the push/episode driver already advanced this step and must
+        // not be touched; slot numbers are valid only until Redistribute().
+        // -------------------------------------------------------------
+        if (enable_interactions) {
+          const EpisodeAdvance advance{mgather, fgather,    views,   src,
+                                       ap,      trp,        table_eval, S,
+                                       dV,      dt,         trp_dt_c,
+                                       ep_audit_ptr, esc_ptr, nullptr};
+          amrex::ParallelFor(total,
+                             [=] AMREX_GPU_DEVICE(amrex::Long ord) noexcept {
+                               advance(ptd, old_np + ord, remainder_ptr[ord]);
+                             });
+        } else {
+          const FreeStreamAdvance advance{mgather, esc_ptr};
+          amrex::ParallelFor(total,
+                             [=] AMREX_GPU_DEVICE(amrex::Long ord) noexcept {
+                               advance(ptd, old_np + ord, remainder_ptr[ord]);
+                             });
+        }
+        // The per-box device vectors die with this iteration.
+        amrex::Gpu::streamSynchronize();
+
         total_created += long(total);
       }
     }
   }
 
-  // Creation writes into the owning cell's own tile; Redistribute() is the
-  // no-op ownership guard (the push precedent). Unlike the push/episode
-  // Redistribute() sites this one is PROVABLY never an escape site
-  // ([MCNX-GPU-05], mcnux_escape.hxx): creation_position maps u through
-  // map_uniform_to_interval into the walked cell's own half-open
-  // [cell_lo, cell_lo + dx) interval (mcnux_emission.hxx), so every created
-  // packet starts strictly inside the domain — no escape detection here.
+  // Re-establish ownership after the remainder pass's motion and compact the
+  // packets it removed (the push precedent). Escapes were tallied and
+  // invalidated inside the pass ([MCNX-GPU-05]), so none is silently dropped
+  // here.
   for (int patch = 0; patch < num_packet_patches(); ++patch)
     packet_population(patch).Redistribute();
 
@@ -494,6 +586,14 @@ extern "C" void MCNuX_Emission(CCTK_ARGUMENTS) {
                           audit_host[3], audit_host[4]};
   audit.gross = LedgerDelta{audit_host[5], audit_host[6], audit_host[7],
                             audit_host[8], audit_host[9]};
+
+  // Fold the remainder pass: escapes into the run-cumulative tally, episode
+  // events into the interaction audit MCNuX_EpisodeDriver reset earlier this
+  // step (accumulated, never assigned; the creation audit above stays
+  // creation-only).
+  fold_escape_tally(esc_dev);
+  if (enable_interactions)
+    fold_episode_audit(ep_audit_dev, "creation-step remainder");
 
   // Fold the device stats accumulator into the step accumulator (same
   // sync-then-copy discipline as the audit fold above).
@@ -510,7 +610,8 @@ extern "C" void MCNuX_Emission(CCTK_ARGUMENTS) {
 }
 
 // ---------------------------------------------------------------------------
-// Emission diagnostics  (MCNuX::mcnux_packet_diag, MCNuX::mcnux_emission_diag)
+// Emission diagnostics  (MCNuX::mcnux_packet_diag, MCNuX::mcnux_emission_diag,
+//                        MCNuX::mcnux_creation_diag)
 // ---------------------------------------------------------------------------
 // Mirrors the created population into the per-packet golden tables (the
 // shared fill_packet_diag of mcnux_gather.hxx / mcnux_geodesic.cxx: row =
@@ -526,6 +627,11 @@ extern "C" void MCNuX_Emission(CCTK_ARGUMENTS) {
 // fill_packet_diag: device buffer keyed by unpack_id - 1, zero-fill first,
 // hard CCTK_VERROR past the declared SIZE, host copy-out. Single-rank
 // assumption as in fill_packet_diag (every MCNuX test runs NPROCS 1).
+//
+// Both tables show the population at the END of the step, i.e. after the
+// creation-step remainder. The state AT creation goes into the third group
+// mcnux_creation_diag, mirrored from g_creation_record: together they make
+// the remainder displacement checkable from the output alone.
 
 namespace {
 
@@ -596,6 +702,21 @@ extern "C" void MCNuX_EmissionDiag(CCTK_ARGUMENTS) {
                                      pk_pt},
                    packet_diag_size());
   fill_emission_diag({em_id, em_w, em_species, em_ec}, emission_diag_size());
+
+  CCTK_REAL *const cr[creation_width - 1] = {cr_dt_rem, cr_x,  cr_y, cr_z,
+                                             cr_px,     cr_py, cr_pz};
+  const int nrows = diag_array_size("MCNuX::mcnux_creation_diag");
+  for (CCTK_REAL *const col : cr)
+    std::fill_n(col, nrows, 0.0);
+  for (const auto &rec : g_creation_record) {
+    const long id = long(rec[0]);
+    if (id < 1 || id > nrows)
+      CCTK_VERROR("MCNuX packet id %ld is outside the creation diagnostic "
+                  "table (MCNuX::mcnux_creation_diag has SIZE=%d rows)",
+                  id, nrows);
+    for (int c = 0; c < creation_width - 1; ++c)
+      cr[c][id - 1] = rec[c + 1];
+  }
 }
 
 // ---------------------------------------------------------------------------

@@ -104,6 +104,24 @@ CCTK_REAL mcnux_emission_diag TYPE=ARRAY DIM=1 SIZE=8 DISTRIB=CONSTANT TAGS='che
   em_id em_w em_species em_ec
 } "MCNuX per-packet emission identity diagnostics (AMReX id, weight, species index, event counter per created packet)"
 
+# Per-packet creation-state diagnostic table
+# (specs/packet-representation-and-sampling.md [MCNX-PKT-03]: a packet
+# participates in transport from its creation time to the end of the step; the
+# `creation-remainder-*` and `emission-fixedseed` benchmarks). The state each
+# packet was CREATED with, before the creation-step remainder moves it:
+# cr_dt_rem = t_n + dt - t_create, position, lower momentum. Against
+# mcnux_packet_diag (the state at the end of the step) it makes the remainder
+# displacement checkable from the output alone. Row = packet id - 1, zero rows
+# for unissued ids, hard CCTK_VERROR for an id above SIZE; a row PERSISTS after
+# its packet escapes or is absorbed. A separate group so the
+# mcnux_emission_diag golden stays byte-stable. Storage is parameter-gated
+# (schedule.ccl); not checkpointed.
+
+CCTK_REAL mcnux_creation_diag TYPE=ARRAY DIM=1 SIZE=8 DISTRIB=CONSTANT TAGS='checkpoint="no"'
+{
+  cr_dt_rem cr_x cr_y cr_z cr_px cr_py cr_pz
+} "MCNuX per-packet creation state (time left in the creation step, position, lower momentum)"
+
 # Per-packet fluid-gather diagnostic table
 # (specs/neutrino-matter-interactions.md [MCNX-INT-05] and its inputs table:
 # the cell-centered (rho, T[MeV], Ye) fluid state of the packet's containing
@@ -212,7 +230,8 @@ CCTK_REAL mcnux_stats_scatterbox_diag TYPE=ARRAY DIM=1 SIZE=5 DISTRIB=CONSTANT T
 # ledger energy convention, NOT the covariant pk_pt column}. The values are
 # the RUN-CUMULATIVE totals of the TU-owned accumulator behind
 # escape_run_tally() (mcnux_escape.cxx), mirrored each transport step;
-# detection/tally/removal at the push and episode-driver sites is ALWAYS ON —
+# detection/tally/removal at the push, episode-driver, and creation-step
+# remainder sites is ALWAYS ON —
 # only this table is parameter-gated (schedule.ccl, test_escape_tallies).
 # SIZE is cross-checked at runtime against escape_num_slots. Not
 # checkpointed (the mcnux_*_diag convention); the accumulator's restart

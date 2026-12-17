@@ -1,0 +1,104 @@
+# creation-remainder-episodes — the creation-step remainder with interactions
+# ON ([MCNX-INT-02] episode point 1: a new packet's first sampling episode
+# begins at its creation time and the episodes span only the remainder of the
+# step; [MCNX-TRP-06]: a packet's step begins in the discrete event loop).
+# Identical to creation-remainder-freestream.par (see its header for the setup,
+# the tuning, and the shared checks) except for MCNuX::enable_interactions and
+# this header. The opacities are too small for any event to fire, so the
+# episode loop — one episode per cell segment — must reproduce the plain push:
+#   * mcnux_creation_diag is identical to the sibling's (the creation draw map
+#     does not depend on the transport that follows);
+#   * mcnux_packet_diag and mcnux_escape_diag agree with the sibling's to
+#     1e-12 (the episode loop splits the same straight line at cell faces);
+#   * em_ec of every surviving row is >= 1 (= 1 here: no survivor crosses a
+#     cell face within its remainder): creation left the event counter at
+#     0 and the first remainder episode is e = 1, so episodes really ran.
+#
+# ODESolvers must be active: ADMBaseX and HydroBaseX initial data are both
+# scheduled IN ODESolvers_Initial, and the emission loop reads metric and
+# fluid.
+
+ActiveThorns = "
+    CarpetX
+    IOUtil
+    ODESolvers
+    ADMBaseX
+    HydroBaseX
+    MCNuX
+    TestMCNuX
+"
+
+# Mandatory for any MCNuX run: CarpetX's own CCTK_PARAMCHECK routine rejects
+# every other presync mode.
+Cactus::presync_mode = "mixed-error"
+
+# THE SUBJECT OF THE PAIR: the form of the creation-step remainder. "no" = the
+# plain geodesic push, "yes" = the sampling-episode loop. The two parfiles
+# differ ONLY in this line (and the header).
+MCNuX::enable_interactions = yes
+
+MCNuX::enable_emission = yes
+MCNuX::test_emission = yes
+MCNuX::test_ledger_closure = yes
+MCNuX::test_escape_tallies = yes
+MCNuX::test_synthetic_packets = no
+MCNuX::test_synthetic_deposit = no
+MCNuX::run_selftests = no
+
+# The pinned primary seed (the rng_seed default, restated) and the default
+# target packet energy, restated for determinism-audit clarity.
+MCNuX::rng_seed = 1296518744
+MCNuX::E_p = 10.0
+
+# Analytic coefficient source, nu_e only (see the header).
+MCNuX::opacity_source = "analytic"
+MCNuX::kappa_a0[0] = 1.0e-30
+MCNuX::kappa_s0[0] = 0.0
+MCNuX::eta_scale[0] = 4.5e-21
+MCNuX::eta_scale[1] = 0.0
+MCNuX::eta_scale[2] = 0.0
+
+# Flat background: the ADMBaseX defaults, restated.
+ADMBaseX::initial_data = "Cartesian Minkowski"
+ADMBaseX::initial_lapse = "one"
+ADMBaseX::initial_shift = "zero"
+
+# The hot corner cell inside a cold ambient (see the header).
+HydroBaseX::initial_hydro = "uniform sphere"
+TestMCNuX::rho0 = 1.0e12
+TestMCNuX::T0 = 5.0
+TestMCNuX::Ye0 = 0.25
+TestMCNuX::rho_amb = 1.0e6
+TestMCNuX::T_amb = 1.0
+TestMCNuX::Ye_amb = 0.45
+TestMCNuX::sphere_x0 = 0.875
+TestMCNuX::sphere_y0 = 0.875
+TestMCNuX::sphere_z0 = 0.875
+TestMCNuX::sphere_radius = 0.1
+
+# 8^3 cells over the CarpetX default domain [-1, 1]^3 (dx = 0.25; default
+# dtfac gives dt = 0.125).
+CarpetX::ncells_x = 8
+CarpetX::ncells_y = 8
+CarpetX::ncells_z = 8
+
+# ONE transport step: the creation step is the whole subject.
+Cactus::cctk_itlast = 1
+
+IO::out_dir = $parfile
+IO::out_every = 1
+IO::parfile_write = no
+
+# Keep the column-label header but drop IOUtil's creation date, hostname, and
+# absolute parameter-file path (see unit-selftest.par).
+IO::out_fileinfo = "axis labels"
+
+CarpetX::out_metadata = no
+
+CarpetX::out_tsv_vars = "
+    MCNuX::mcnux_packet_diag
+    MCNuX::mcnux_emission_diag
+    MCNuX::mcnux_creation_diag
+    MCNuX::mcnux_ledger_diag
+    MCNuX::mcnux_escape_diag
+"

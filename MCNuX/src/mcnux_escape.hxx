@@ -7,16 +7,16 @@
 // escapes (per the `README.md` boundary policy) rather than redistributed").
 //
 // Pure arithmetic only: the escape predicate, the tally slot map, and the
-// cumulative accumulator type. The runtime detection/removal lives at the
-// two live silent-drop sites — the geodesic push (mcnux_geodesic.cxx) and
-// the episode driver (mcnux_interactions.cxx) — which tally into a device
-// buffer, invalidate the escaped packet (`make_invalid`, the absorption
-// idiom; the id VALUE stays retired per [MCNX-GPU-04]), and fold into the
-// run accumulator behind escape_run_tally() (defined in mcnux_escape.cxx).
-// The emission loop's Redistribute() is PROVABLY never an escape site
-// (creation positions land in the walked cell's own half-open interval —
-// see the rationale at the mcnux_emission.cxx Redistribute call), so it
-// carries no escape code.
+// cumulative accumulator type. The runtime detection/removal is the shared
+// per-packet advance of mcnux_advance.hxx, reached from three sites — the
+// geodesic push (mcnux_geodesic.cxx), the episode driver
+// (mcnux_interactions.cxx), and the creation-step remainder pass of the
+// emission loop (mcnux_emission.cxx: a packet is created strictly inside the
+// domain but can leave it before its creation step ends) — which tallies
+// into a device buffer, invalidates the escaped packet (`make_invalid`, the
+// absorption idiom; the id VALUE stays retired per [MCNX-GPU-04]); each site
+// then folds its buffer into the run accumulator behind escape_run_tally()
+// (defined in mcnux_escape.cxx).
 //
 // Storage-surface decision (recorded per the escape-tallies task): escapes
 // are surfaced through the gated diagnostic grid array
@@ -42,8 +42,9 @@
 // domain, where the metric gather may not be evaluated (the
 // VertexMetricGather bounds assert), so p^t is evaluated with the FINAL
 // momentum and the metric gathered at the LAST IN-DOMAIN position — the
-// pre-step position in the push kernel, the last in-domain episode-start
-// position in the episode driver. Exact on Minkowski (p^t = |p|
+// pre-advance position when free streaming (the creation position in the
+// creation-step remainder), the last in-domain episode-start position in the
+// episode loop. Exact on Minkowski (p^t = |p|
 // everywhere, the escape-freestream benchmark).
 //
 // Escape predicate: half-open per axis — escaped iff any d has

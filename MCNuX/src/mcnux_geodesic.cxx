@@ -24,6 +24,7 @@
 // the packet population and of the fill_packet_diag definition.
 #include "mcnux_gather.hxx"
 
+#include "mcnux_advance.hxx"
 #include "mcnux_escape.hxx"
 #include "mcnux_fluid.hxx"
 #include "mcnux_geodesic.hxx"
@@ -522,7 +523,8 @@ extern "C" void MCNuX_SeedScatterboxPackets(CCTK_ARGUMENTS) {
 // ---------------------------------------------------------------------------
 
 // One transport step of free streaming for every packet: per tile, one
-// device kernel applying geodesic_step_cellwise (RK4 on the [MCNX-GEO-01]
+// device kernel applying FreeStreamAdvance of mcnux_advance.hxx —
+// geodesic_step_cellwise (RK4 on the [MCNX-GEO-01]
 // RHS with the trilinear gather of [MCNX-GEO-03], sub-stepped at cell-face
 // crossings so every RK4 piece integrates one smooth trilinear polynomial —
 // see mcnux_geodesic.hxx) over the coarsest-level Delta t (cctk_delta_time
@@ -561,35 +563,9 @@ extern "C" void MCNuX_GeodesicPush(CCTK_ARGUMENTS) {
                                    const VertexMetricGather gather) {
     const long np = pti.numParticles();
     const auto ptd = pti.GetParticleTile().getParticleTileData();
+    const FreeStreamAdvance advance{gather, esc_ptr};
     amrex::ParallelFor(np, [=] AMREX_GPU_DEVICE(long ip) noexcept {
-      double x[3] = {ptd.rdata(PIdx::x)[ip], ptd.rdata(PIdx::y)[ip],
-                     ptd.rdata(PIdx::z)[ip]};
-      double p[3] = {ptd.rdata(PIdx::px)[ip], ptd.rdata(PIdx::py)[ip],
-                     ptd.rdata(PIdx::pz)[ip]};
-      // Pre-step position: the last-in-domain metric anchor of the escape
-      // energy tally (mcnux_escape.hxx convention).
-      const double x0[3] = {x[0], x[1], x[2]};
-      geodesic_step_cellwise(gather, x, p, dt);
-      if (outside_domain(x, gather.prob_lo, gather.prob_hi)) {
-        const MetricSnapshot m = gather(x0[0], x0[1], x0[2]);
-        const InverseSpatialMetric gu = spatial_metric_inverse(m.g);
-        const double pt_up = p_t_closure(p[0], p[1], p[2], gu, m.alpha);
-        const int sidx = ptd.idata(IntIdx::species)[ip];
-        const double N = ptd.rdata(PIdx::w)[ip];
-        amrex::Gpu::Atomic::AddNoRet(
-            &esc_ptr[escape_slot(sidx, escape_channel_count)], 1.0);
-        amrex::Gpu::Atomic::AddNoRet(
-            &esc_ptr[escape_slot(sidx, escape_channel_number)], N);
-        amrex::Gpu::Atomic::AddNoRet(
-            &esc_ptr[escape_slot(sidx, escape_channel_energy)], N * pt_up);
-        amrex::particle_impl::make_invalid(ptd.m_idcpu[ip]);
-      }
-      ptd.rdata(PIdx::x)[ip] = x[0];
-      ptd.rdata(PIdx::y)[ip] = x[1];
-      ptd.rdata(PIdx::z)[ip] = x[2];
-      ptd.rdata(PIdx::px)[ip] = p[0];
-      ptd.rdata(PIdx::py)[ip] = p[1];
-      ptd.rdata(PIdx::pz)[ip] = p[2];
+      advance(ptd, ip, dt);
     });
   });
   amrex::Gpu::streamSynchronize();
@@ -599,12 +575,7 @@ extern "C" void MCNuX_GeodesicPush(CCTK_ARGUMENTS) {
 
   // Fold the step's escapes into the run-cumulative tally (per-step +=,
   // never reset; surfaced by MCNuX_EscapeDiag when gated on).
-  {
-    std::vector<double> esc_host(escape_num_slots, 0.0);
-    amrex::Gpu::copy(amrex::Gpu::deviceToHost, esc_dev.begin(), esc_dev.end(),
-                     esc_host.begin());
-    escape_run_tally().add_slots(esc_host.data());
-  }
+  fold_escape_tally(esc_dev);
 
   fill_packet_diag(groups, {pk_x, pk_y, pk_z, pk_px, pk_py, pk_pz, pk_pt},
                    packet_diag_size());
