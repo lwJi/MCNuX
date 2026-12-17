@@ -14,10 +14,10 @@ Current state, not greenfield: units/conventions, RNG core, geodesic propagation
 
 ## Tier 1 — Conformance fixes and table mode
 
-- [ ] Re-capture the `minkowski-freestream` golden on the current sandbox toolchain (bitwise hygiene)
+- [x] Re-capture the `minkowski-freestream` golden on the current sandbox toolchain (bitwise hygiene)
   - spec: specs/verification-suite-design.md:234-253 ([MCNX-VER-06], golden data at ABSTOL=RELTOL=1e-12)
   - tests: before re-capture, confirm the only difference is the ~1-ulp line; after it, a repeat harness run reports "files identical" instead of "passed only to set tolerance"; straight lines and constant `p_i` still hold
-  - notes: pre-existing, PROVEN not caused by the trp-wiring change (stash-baseline rebuild+run at HEAD reproduces it): `mcnux-mcnux_packet_diag.it000004.x.tsv` has a 1-line ~1-ulp diff vs the committed golden on this sandbox — passes within tolerance but is the only non-bitwise test. Low cost, single golden file.
+  - notes: pre-existing, PROVEN not caused by the trp-wiring change (stash-baseline rebuild+run at HEAD reproduces it): `mcnux-mcnux_packet_diag.it000004.x.tsv` has a 1-line ~1-ulp diff vs the committed golden on this sandbox — passes within tolerance but is the only non-bitwise test. Low cost, single golden file. DONE: one line changed (packet i=7, positions only, abs diff <= 1.1e-16); two pre-capture runs were byte-identical; the full suite is now 19/19 with 0 tests passing only to tolerance; straight lines and constant `p_i` re-checked on the new golden. The cause of the old difference was not investigated. Bitwise identity holds for this arm64 sandbox toolchain only; tolerances are unchanged.
 
 - [ ] Honor the packet creation time: transport each new packet from `t_create` to the end of its creation step [MCNX-PKT-03, MCNX-INT-02, MCNX-TRP-06]
   - spec: specs/packet-representation-and-sampling.md:107-117; specs/neutrino-matter-interactions.md:107-112 (first episode begins at creation time)
