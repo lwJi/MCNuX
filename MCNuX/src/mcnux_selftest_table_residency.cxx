@@ -12,6 +12,7 @@
 
 #include "mcnux_selftest.hxx"
 
+#include "mcnux_synth_tables.hxx"
 #include "mcnux_table_residency.hxx"
 
 #include <AMReX_GpuDevice.H>
@@ -21,91 +22,11 @@
 #include <cmath>
 #include <limits>
 #include <string>
-#include <utility>
 #include <vector>
 
 namespace MCNuX {
 
 namespace {
-
-// Every array gets its own phase, so that no two datasets are alike.
-std::vector<double> synth_values(std::size_t count, std::size_t phase) {
-  std::vector<double> values(count);
-  for (std::size_t k = 0; k < count; ++k)
-    values[k] = synth_tval(k + phase);
-  return values;
-}
-
-std::array<wli::io::HostAxis, 3> thermo_axes(std::vector<double> rho,
-                                             std::vector<double> T_K,
-                                             std::vector<double> Ye) {
-  std::array<wli::io::HostAxis, 3> axes;
-  axes[0].name = "Density";
-  axes[0].points = std::move(rho);
-  axes[1].name = "Temperature";
-  axes[1].points = std::move(T_K);
-  axes[2].name = "Electron Fraction";
-  axes[2].points = std::move(Ye);
-  return axes;
-}
-
-// Three tables without a table_defect() that share no extent in any position
-// where the mapping could confuse two, and whose axes all cover the parity
-// points. The EOS variables are in none of the consumed orders, between
-// unrelated ones, and the index datasets are 1-based as in the production file.
-HostBaselineTables make_tables() {
-  HostBaselineTables tables;
-
-  wli::io::HostEmAbTable &emab = tables.emab;
-  emab.nOpacities = 2;
-  emab.nPoints = {4, 5, 6, 3};
-  emab.speciesNames = {"Electron Neutrino", "Electron Antineutrino"};
-  emab.common.energyGrid.points = {0.1, 2.7, 31.0, 300.0};
-  emab.common.axes = thermo_axes(
-      {1.0e6, 2.0e8, 3.0e10, 5.0e12, 1.0e15},
-      {5.0e9, 1.3e10, 3.0e10, 8.0e10, 2.1e11, 7.0e11}, {0.02, 0.27, 0.61});
-  emab.values = {synth_values(4 * 5 * 6 * 3, 0),
-                 synth_values(4 * 5 * 6 * 3, 5)};
-  emab.offset = {0.25, 0.125};
-
-  wli::io::HostScatIsoTable &iso = tables.iso;
-  iso.nOpacities = 2;
-  iso.nMoments = 2;
-  iso.nPoints = {5, 2, 6, 3, 4};
-  iso.speciesNames = {"Electron Neutrino", "Electron Antineutrino"};
-  iso.common.energyGrid.points = {0.2, 1.1, 8.0, 45.0, 250.0};
-  iso.common.axes =
-      thermo_axes({3.0e6, 4.0e8, 2.0e10, 6.0e11, 3.0e13, 8.0e14},
-                  {6.0e9, 5.0e10, 6.0e11}, {0.01, 0.17, 0.33, 0.59});
-  iso.values = {synth_values(5 * 2 * 6 * 3 * 4, 7),
-                synth_values(5 * 2 * 6 * 3 * 4, 13)};
-  iso.offset = {0.5, 0.375, 0.0625, 0.03125}; // species varies fastest
-
-  wli::io::HostEosTable &eos = tables.eos;
-  eos.nPoints = {7, 4, 5};
-  eos.axes = thermo_axes({2.0e6, 1.0e8, 7.0e9, 2.0e11, 4.0e12, 6.0e13, 9.0e14},
-                         {4.0e9, 2.2e10, 1.2e11, 6.5e11},
-                         {0.03, 0.11, 0.29, 0.42, 0.6});
-  for (const char *const name :
-       {"Pressure", "Neutron Chemical Potential", "Electron Chemical Potential",
-        "Entropy Per Baryon", "Proton Chemical Potential"}) {
-    const int slot = int(eos.dv.size());
-    wli::io::HostDV dv;
-    dv.name = name;
-    dv.values = synth_values(7 * 4 * 5, 17 + 6 * slot);
-    dv.offset = 1.5 + 0.75 * slot;
-    eos.dvByName.emplace(name, slot);
-    eos.dv.push_back(std::move(dv));
-  }
-  eos.nVariables = int(eos.dv.size());
-  eos.dvIndices.iPressure = 1;
-  eos.dvIndices.iNeutronChemicalPotential = 2;
-  eos.dvIndices.iElectronChemicalPotential = 3;
-  eos.dvIndices.iEntropyPerBaryon = 4;
-  eos.dvIndices.iProtonChemicalPotential = 5;
-
-  return tables;
-}
 
 void poison(std::vector<double> &values) {
   std::fill(values.begin(), values.end(),
@@ -163,7 +84,8 @@ bool values_and_offsets_resident(const BaselineTableViews &v,
          holds(v.iso_table[s],
                v.iso_nE * v.iso_nMom * v.iso_nD * v.iso_nT * v.iso_nY,
                want.iso.values[s]);
-  const int mu_slots[3] = {2, 4, 1}; // of mu_e, mu_p, mu_n in make_tables()
+  // Of mu_e, mu_p, mu_n in synthetic_baseline_tables().
+  const int mu_slots[3] = {2, 4, 1};
   for (int m = 0; m < 3; ++m)
     ok = ok && v.eos_OS[m] == want.eos.dv[mu_slots[m]].offset &&
          holds(v.eos_table[m], v.eos_nD * v.eos_nT * v.eos_nY,
@@ -198,12 +120,12 @@ bool is_finite(const ParityValues &v) {
 } // namespace
 
 void append_table_residency_rows(Battery &b) {
-  const HostBaselineTables pristine = make_tables();
+  const HostBaselineTables pristine = synthetic_baseline_tables();
   const bool well_formed = table_defect(pristine.eos).empty() &&
                            table_defect(pristine.emab).empty() &&
                            table_defect(pristine.iso).empty();
 
-  HostBaselineTables tables = make_tables();
+  HostBaselineTables tables = synthetic_baseline_tables();
   HostTableViews host = host_table_views(tables);
   const ParityPoints points = parity_points();
 

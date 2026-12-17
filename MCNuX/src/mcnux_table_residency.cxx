@@ -4,6 +4,7 @@
 
 #include "mcnux_table_residency.hxx"
 
+#include "mcnux_clamp.hxx"  // fold_clamp_counters
 #include "mcnux_gather.hxx" // for_each_packet_tile_raw
 
 #include <AMReX.H> // ExecOnFinalize
@@ -216,11 +217,11 @@ void upload_baseline_tables(const BaselineTableViews &host) {
              g_upload_count, g_resident->num_elements());
 }
 
-RangedTableCoefficients resident_table_coefficients() {
+RangedTableCoefficients resident_table_coefficients(ClampCounters *counters) {
   if (!g_resident)
     CCTK_VERROR("MCNuX table coefficients were requested, but no baseline "
                 "tables are resident on the device ([MCNX-GPU-09])");
-  return {BaselineTableCoefficients{g_resident->views()}, nullptr};
+  return {BaselineTableCoefficients{g_resident->views()}, counters};
 }
 
 // ---------------------------------------------------------------------------
@@ -419,7 +420,10 @@ extern "C" void MCNuX_TableResidencyCheck(CCTK_ARGUMENTS) {
     CCTK_VERROR("MCNuX recorded no table residency parity references");
   const ParityReferences &ref = *g_parity;
 
-  const RangedTableCoefficients table = resident_table_coefficients();
+  // The parity points are strictly in range, so this adds zero to the tally.
+  amrex::Gpu::DeviceVector<ClampCounters> clamps(1, ClampCounters{});
+  const RangedTableCoefficients table =
+      resident_table_coefficients(clamps.data());
   const ParityPoints points = ref.points;
   long packets = 0;
   long mismatches = 0; // (packet, point) pairs
@@ -461,6 +465,7 @@ extern "C" void MCNuX_TableResidencyCheck(CCTK_ARGUMENTS) {
     }
     packets += np;
   });
+  fold_clamp_counters(clamps); // every tile synchronized above
 
   amrex::ParallelDescriptor::ReduceLongSum(packets);
   amrex::ParallelDescriptor::ReduceLongSum(mismatches);

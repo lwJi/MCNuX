@@ -134,12 +134,14 @@ extern "C" void MCNuX_EpisodeDriver(CCTK_ARGUMENTS) {
   // table slot is a RangedTableCoefficients with default (null) views —
   // safe because MCNuX_ParamCheck forbids enable_interactions with
   // opacity_source = "table", so the Analytic branch of
-  // evaluate_coefficients never invokes it; its clamp counters stay null
-  // (host counters are not device-safe). [MCNX-INT-05]: the single narrow
-  // evaluate_coefficients expression below is where the trapped-regime
-  // relabeling of mcnux_trp.hxx substitutes (event-sampling law only,
-  // [MCNX-TRP-02]) when trapped_scheme = "relabeled"; with the default
-  // explicit scheme the sampling expressions are byte-for-byte the baseline.
+  // evaluate_coefficients never invokes it; with no table evaluation there
+  // is nothing to count, so its clamp counters stay null too (a table
+  // consumer passes a device buffer, mcnux_clamp.hxx). [MCNX-INT-05]: the
+  // single narrow evaluate_coefficients expression below is where the
+  // trapped-regime relabeling of mcnux_trp.hxx substitutes (event-sampling
+  // law only, [MCNX-TRP-02]) when trapped_scheme = "relabeled"; with the
+  // default explicit scheme the sampling expressions are byte-for-byte the
+  // baseline.
   const CoefficientSource src = selected_coefficient_source();
   const AnalyticOpacityParams ap = analytic_params_from_parameters();
   const TrpParams trp = trp_params_from_parameters();

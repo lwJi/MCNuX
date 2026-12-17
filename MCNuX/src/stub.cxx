@@ -1,4 +1,5 @@
 #include "mcnux_advance.hxx"
+#include "mcnux_clamp.hxx"
 #include "mcnux_coefficients.hxx"
 #include "mcnux_deposit.hxx"
 #include "mcnux_emission.hxx"
@@ -17,6 +18,7 @@
 #include "mcnux_stats_emission.hxx"
 #include "mcnux_stats_scatterbox.hxx"
 #include "mcnux_stats_writer.hxx"
+#include "mcnux_synth_tables.hxx"
 #include "mcnux_table_coeffs.hxx"
 #include "mcnux_table_load.hxx"
 #include "mcnux_table_range.hxx"

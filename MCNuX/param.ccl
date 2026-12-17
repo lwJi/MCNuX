@@ -309,6 +309,22 @@ BOOLEAN test_escape_tallies "Mirror the run-cumulative per-species escape tallie
 {
 } "no"
 
+# Table-range clamp counters of specs/particle-container-and-gpu.md
+# [MCNX-GPU-11] (the `clamp-diag` benchmark). test_clamp_diag = yes reports the
+# run totals per axis, once per transport step, in MCNuX::mcnux_clamp_diag and
+# in the log; the counting itself does not depend on it. test_clamp_fixture =
+# yes adds known counts, from table evaluations at pinned states on synthetic
+# tables. They are separate so that a run on real tables can report its clamps
+# without the fixture's. STEERABLE=NEVER: both decide scheduling at startup.
+
+BOOLEAN test_clamp_diag "Report the run-cumulative table-range clamp counts in the clamp diagnostic table" STEERABLE=NEVER
+{
+} "no"
+
+BOOLEAN test_clamp_fixture "Evaluate synthetic tables at pinned states with known clamp counts in every transport step" STEERABLE=NEVER
+{
+} "no"
+
 # Emission diagnostic switch (the `emit-smoke` benchmark): MCNuX::
 # test_emission = yes schedules MCNuX_EmissionDiag after MCNuX_Emission,
 # mirroring the created packet population, as it stands at the end of the step,

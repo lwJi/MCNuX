@@ -57,20 +57,22 @@
 // externally and performs no inversion); this header pins only the
 // pass/fail predicate so any future consumer inherits the protocol.
 //
-// Counters and device use: ClampCounters is caller-owned host state behind
-// a nullable pointer (nullptr => skip counting), so RangedTableCoefficients
-// stays trivially copyable with const noexcept methods. The plain
-// increments are single-thread correct (the selftest battery is
-// single-threaded); a device-side consumer must point `counters` at
-// device-visible memory and replace the increments with atomics (or pass
-// nullptr and count separately) — that adaptation is deliberately left to
-// the first device consumer.
+// Counters and device use ([MCNX-GPU-11]): ClampCounters is caller-owned
+// state behind a nullable pointer (nullptr => skip counting), so
+// RangedTableCoefficients stays trivially copyable with const noexcept
+// methods. Increments are atomic on the host and on the device, so many
+// threads may share one set of counters. `counters` must point to memory of
+// the side that evaluates: device memory for a kernel, whose counts
+// mcnux_clamp.hxx then folds into the run tally.
 //
 // Deliberately free of cctk.h and CarpetX includes, like the layers below
 // it; the static_asserts run on every build via inclusion from stub.cxx.
 
 #include "mcnux_opacity.hxx"
 #include "mcnux_table_coeffs.hxx"
+
+#include <AMReX_GpuAtomic.H>
+#include <AMReX_INT.H>
 
 #include <cmath>
 #include <type_traits>
@@ -83,11 +85,13 @@ namespace MCNuX {
 // One counter per clamped axis of the baseline assembly. eta_e has no
 // counter because the baseline never evaluates NES/Pair (spec's "as
 // applicable"); an inelastic extension adds it alongside its assembly.
+// amrex::Long, because AMReX provides 64-bit signed device atomics for that
+// type only (on Linux it is not long long).
 struct ClampCounters {
-  long long E = 0;   // fluid-frame energy clamps
-  long long rho = 0; // density clamps
-  long long T = 0;   // temperature clamps
-  long long Ye = 0;  // electron-fraction clamps
+  amrex::Long E = 0;   // fluid-frame energy clamps
+  amrex::Long rho = 0; // density clamps
+  amrex::Long T = 0;   // temperature clamps
+  amrex::Long Ye = 0;  // electron-fraction clamps
 };
 
 // ---------------------------------------------------------------------------
@@ -169,13 +173,13 @@ rho_min_cgs(const BaselineTableViews &v) noexcept {
 // ---------------------------------------------------------------------------
 // min(max(x, lo), hi) via fmin/fmax, so a NaN input degrades to the lower
 // bound instead of propagating (fmax(NaN, lo) == lo) — part of the no-NaN
-// guarantee. The counter increments only when the value actually changed
-// (a NaN input "changed": !(y == x) holds).
+// guarantee. The counter, if there is one, increments (atomically) only when
+// the value actually changed (a NaN input "changed": !(y == x) holds).
 AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE wli::Real
-clamp_count(wli::Real x, AxisBounds b, long long &ctr) noexcept {
+clamp_count(wli::Real x, AxisBounds b, amrex::Long *ctr) noexcept {
   const wli::Real y = std::fmin(std::fmax(x, b.lo), b.hi);
-  if (!(y == x))
-    ++ctr;
+  if (ctr && !(y == x))
+    amrex::HostDevice::Atomic::Add(ctr, amrex::Long(1));
   return y;
 }
 
@@ -202,13 +206,15 @@ struct RangedTableCoefficients {
       return Coefficients{0.0, 0.0, 0.0};
 
     // 2./3. Component-wise intersection clamping with per-axis counters.
-    ClampCounters scratch; // discarded when counters == nullptr
-    ClampCounters &c = counters ? *counters : scratch;
-    const double E = clamp_count(E_MeV, energy_bounds_mev(base.v), c.E);
-    const double rho =
-        clamp_count(st.rho_cgs, density_bounds_cgs(base.v), c.rho);
-    const double T = clamp_count(st.T_MeV, temperature_bounds_mev(base.v), c.T);
-    const double Ye = clamp_count(st.Ye, ye_bounds(base.v), c.Ye);
+    ClampCounters *const c = counters;
+    const double E =
+        clamp_count(E_MeV, energy_bounds_mev(base.v), c ? &c->E : nullptr);
+    const double rho = clamp_count(st.rho_cgs, density_bounds_cgs(base.v),
+                                   c ? &c->rho : nullptr);
+    const double T = clamp_count(st.T_MeV, temperature_bounds_mev(base.v),
+                                 c ? &c->T : nullptr);
+    const double Ye =
+        clamp_count(st.Ye, ye_bounds(base.v), c ? &c->Ye : nullptr);
 
     // 4. One delegated evaluation on the clamped triple.
     return base(s, E, FluidState{rho, T, Ye});

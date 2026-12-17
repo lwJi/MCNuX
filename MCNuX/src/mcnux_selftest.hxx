@@ -82,7 +82,8 @@ private:
 // A bounded, finite, smooth log-stored synthetic table value keyed on the
 // flat column-major offset (the WeakLibInterp
 // test_parallelfor_wrappers.cpp generator) — the shared fixture generator of
-// the opacity, table-coefficient, and table-range appenders.
+// the opacity, table-coefficient, and table-range appenders, and of the
+// synthetic tables of mcnux_synth_tables.cxx.
 inline double synth_tval(std::size_t k) {
   return 0.35 + 0.4 * std::sin(0.6 * double(k) + 0.2);
 }
@@ -115,6 +116,7 @@ void append_stats_beam_rows(Battery &b);     // rows 166..169
 void append_stats_scatterbox_rows(Battery &b); // rows 170..173
 void append_table_load_rows(Battery &b);     // rows 174..183
 void append_table_residency_rows(Battery &b); // rows 184..187
+void append_clamp_rows(Battery &b);          // rows 188..191
 
 } // namespace MCNuX
 

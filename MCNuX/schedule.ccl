@@ -400,6 +400,41 @@ if (test_escape_tallies)
   } "Mirror the run-cumulative per-species escape tallies into the diagnostic table"
 }
 
+# Table-range clamp counters of specs/particle-container-and-gpu.md
+# [MCNX-GPU-11] (the `clamp-diag` benchmark). The fixture evaluates synthetic
+# tables at pinned states; it touches no grid variable, hence no READS:/WRITES:.
+# The report runs after every routine of the step that can evaluate tables. Its
+# AT initial leg writes the zero baseline.
+
+if (test_clamp_fixture)
+{
+  SCHEDULE MCNuX_ClampFixture IN MCNuX_TransportStep
+  {
+    LANG: C
+    OPTIONS: global
+  } "Evaluate synthetic tables at pinned states with known clamp counts"
+}
+
+if (test_clamp_diag)
+{
+  STORAGE: mcnux_clamp_diag
+
+  SCHEDULE MCNuX_ClampDiag AT initial
+  {
+    LANG: C
+    OPTIONS: global
+    WRITES: MCNuX::mcnux_clamp_diag(everywhere)
+  } "Fill the clamp diagnostic table (initial data: zero baseline)"
+
+  SCHEDULE MCNuX_ClampDiag IN MCNuX_TransportStep AFTER MCNuX_AddToSourceTerms AFTER MCNuX_ClampFixture AFTER MCNuX_TableResidencyCheck
+  {
+    LANG: C
+    OPTIONS: global
+    READS: MCNuX::mcnux_clamp_diag(everywhere)
+    WRITES: MCNuX::mcnux_clamp_diag(everywhere)
+  } "Report the run-cumulative table-range clamp counts"
+}
+
 # Fluid-state/four-velocity gather diagnostic of
 # specs/neutrino-matter-interactions.md ([MCNX-INT-05]: cell-centered fluid
 # state of the packet's containing cell, direct one-cell read; inputs table:

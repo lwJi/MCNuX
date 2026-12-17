@@ -394,6 +394,14 @@
 // 187       tblres.parity.wli_kernels             [MCNX-OPA-01] (the same
 //                                                 values == WeakLibInterp
 //                                                 _Point kernels, bitwise)
+// 188..189  clamp.device.{inrange_zero,
+//                         exact_counts}           [MCNX-GPU-11] (per-axis
+//                                                 clamp counts of kernels,
+//                                                 over two launches; exact)
+// 190       clamp.device.floor_uncounted          [MCNX-OPA-06] (below the
+//                                                 transparency floor)
+// 191       clamp.aggregate.slots                 [MCNX-GPU-11] (partial
+//                                                 counts add per axis)
 //
 // Tiers, per specs/README.md and the tolerance discussion in mcnux_units.hxx:
 //   * exact   — pass requires a measured error of identically 0 (KATs, the
@@ -584,6 +592,12 @@ void run_battery(Battery &b) {
   // mcnux_table_residency.hxx: synthetic tables are uploaded, the host copies
   // overwritten, and the resident content read back and evaluated in a kernel.
   append_table_residency_rows(b);
+
+  // Rows 188..191 — the clamp counters of specs/particle-container-and-gpu.md
+  // [MCNX-GPU-11] through mcnux_clamp.hxx: exact per-axis counts from kernels
+  // on the same synthetic tables, none in range or below the transparency
+  // floor, and the arithmetic that adds partial counts.
+  append_clamp_rows(b);
 }
 
 // Size of the MCNuX::mcnux_selftest array as declared in interface.ccl.

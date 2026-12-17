@@ -95,8 +95,11 @@ void upload_baseline_tables(const BaselineTableViews &host);
 
 // The range-enforced evaluator on the resident tables, to be captured by value
 // in packet kernels. Aborts if nothing is resident, so it never hands out null
-// views. It does not count clamps (no device-safe counters yet).
-RangedTableCoefficients resident_table_coefficients();
+// views. Clamps are counted in `counters`, which must be device memory that
+// outlives the kernels; the caller folds it into the run tally once they are
+// done (fold_clamp_counters() of mcnux_clamp.hxx, [MCNX-GPU-11]). nullptr
+// counts nothing. There is no default, so that this is never an oversight.
+RangedTableCoefficients resident_table_coefficients(ClampCounters *counters);
 
 // ---------------------------------------------------------------------------
 // Residency parity: shared by the self-test rows (synthetic tables) and by

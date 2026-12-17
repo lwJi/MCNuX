@@ -58,7 +58,7 @@ CCTK_INT mcnux_transport_diag TYPE=SCALAR
 # Not checkpointed: the battery is recomputed from nothing but code, so it is
 # not part of any evolved state.
 
-CCTK_REAL mcnux_selftest TYPE=ARRAY DIM=1 SIZE=188 DISTRIB=CONSTANT TAGS='checkpoint="no"'
+CCTK_REAL mcnux_selftest TYPE=ARRAY DIM=1 SIZE=192 DISTRIB=CONSTANT TAGS='checkpoint="no"'
 {
   selftest_error
   selftest_pass
@@ -241,6 +241,19 @@ CCTK_REAL mcnux_escape_diag TYPE=ARRAY DIM=1 SIZE=9 DISTRIB=CONSTANT TAGS='check
 {
   esc_tally
 } "MCNuX run-cumulative per-species escape tallies (packet count, number, energy per species, species-major)"
+
+# Table-range clamp counts (specs/particle-container-and-gpu.md [MCNX-GPU-11],
+# specs/opacity-eos-evaluation.md [MCNX-OPA-06]; the `clamp-diag` benchmark):
+# how often a table query coordinate was clamped into the tabulated range, one
+# row per axis: 0 = E, 1 = rho, 2 = T, 3 = Ye (src/mcnux_clamp.hxx). Totals since
+# the start of the run, summed over ranks; states below the transparency floor
+# are not counted. Storage is gated by MCNuX::test_clamp_diag (schedule.ccl).
+# Not checkpointed: the totals restart from zero on recovery.
+
+CCTK_REAL mcnux_clamp_diag TYPE=ARRAY DIM=1 SIZE=4 DISTRIB=CONSTANT TAGS='checkpoint="no"'
+{
+  clamp_tally
+} "MCNuX run-cumulative table-range clamp counts (per axis: E, rho, T, Ye)"
 
 # MCNuX-owned source-term grid variables of
 # specs/hydro-coupling-source-terms.md [MCNX-HYD-01] — the published coupling
