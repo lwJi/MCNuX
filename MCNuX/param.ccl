@@ -290,6 +290,15 @@ CCTK_REAL trp_alpha_fixed "Fixed-alpha override of the [MCNX-TRP-04] selection r
   (0:1] :: "fixed retained-fraction alpha (2021 convention, [MCNX-TRP-03])"
 } -1.0
 
+# Per-cell check of the selection rule (the `trp-alpha-select` benchmark):
+# writes MCNuX::mcnux_trp_alpha_diag (interface.ccl) every step. Needs
+# trapped_scheme = "relabeled" without a fixed alpha (MCNuX_ParamCheck).
+# STEERABLE=NEVER: the routine's scheduling is decided from it at startup.
+
+BOOLEAN test_trp_alpha_diag "Check the alpha-selection rule in every cell and write the result every step ([MCNX-TRP-04])" STEERABLE=NEVER
+{
+} "no"
+
 # Runtime id-contract check of specs/particle-container-and-gpu.md
 # [MCNX-GPU-04] (the `absorb-smoke` benchmark): MCNuX::test_id_contract =
 # yes schedules MCNuX_IdContractCheck once per transport step after the

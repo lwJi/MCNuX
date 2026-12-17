@@ -256,6 +256,22 @@ CCTK_REAL mcnux_clamp_diag TYPE=ARRAY DIM=1 SIZE=4 DISTRIB=CONSTANT TAGS='checkp
   clamp_tally
 } "MCNuX run-cumulative table-range clamp counts (per axis: E, rho, T, Ye)"
 
+# Per-cell check of the alpha-selection rule of
+# specs/trapped-regime-treatment.md [MCNX-TRP-04] (the `trp-alpha-select`
+# benchmark), rewritten every step over all (cell, species, energy bin):
+#   0 = maximum kappa_a' Dt_c (must not exceed trp_xi)
+#   1 = number of cells with kappa_a' Dt_c > trp_xi (must be 0)
+#   2 = number of cells where alpha differs bitwise from
+#       min(1, trp_xi/(kappa_a Dt_c)) (must be 0)
+#   3 = minimum alpha
+# Opacities are taken at the bin-center energies, like the emission count law.
+# Storage is gated by MCNuX::test_trp_alpha_diag (schedule.ccl).
+
+CCTK_REAL mcnux_trp_alpha_diag TYPE=ARRAY DIM=1 SIZE=4 DISTRIB=CONSTANT TAGS='checkpoint="no"'
+{
+  trp_alpha_check
+} "MCNuX alpha-selection check (max kappa_a' Dt_c, violating cells, alpha-mismatch cells, min alpha)"
+
 # MCNuX-owned source-term grid variables of
 # specs/hydro-coupling-source-terms.md [MCNX-HYD-01] — the published coupling
 # interface a GRMHD partner's READS: clauses reference ([MCNX-HYD-04]), hence

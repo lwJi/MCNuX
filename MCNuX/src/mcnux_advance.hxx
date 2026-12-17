@@ -290,9 +290,7 @@ struct EpisodeAdvance {
       double kappa_a_samp = kappa_a_code;
       double kappa_s_samp = kappa_s_code;
       if (trp.relabeled) {
-        const double alpha = (trp.alpha_fixed > 0.0)
-                                 ? trp.alpha_fixed
-                                 : alpha_select(kappa_a_code, trp_dt_c, trp.xi);
+        const double alpha = effective_alpha(trp, kappa_a_code, trp_dt_c);
         // Map by NAME (RelabeledCoefficients field order differs from
         // Coefficients); the eta slot is unused in the sampling law.
         const RelabeledCoefficients rc =

@@ -67,10 +67,12 @@
 #include <AMReX_MultiFab.H>
 #include <AMReX_ParallelDescriptor.H>
 #include <AMReX_Particle.H>
+#include <AMReX_Reduce.H>
 #include <AMReX_Scan.H>
 
 #include <cctk.h>
 #include <cctk_Arguments.h>
+#include <cctk_Groups.h>
 #include <cctk_Parameters.h>
 
 #include <algorithm>
@@ -92,6 +94,19 @@ namespace {
 // with centers 10 (= the default E_p) and 20 MeV. Both follow the
 // nodes-as-edges convention of mcnux_emission.hxx.
 constexpr std::array<double, 3> analytic_nodes_MeV = {5.0, 15.0, 25.0};
+
+// The energy nodes of the selected source, on the device. The analytic nodes
+// are stored in `analytic_nodes`, which must outlive every kernel using them.
+EnergyNodes
+emission_energy_nodes(const bool table_mode,
+                      amrex::Gpu::DeviceVector<double> &analytic_nodes) {
+  if (table_mode)
+    return resident_energy_nodes();
+  analytic_nodes.resize(analytic_nodes_MeV.size());
+  amrex::Gpu::copy(amrex::Gpu::hostToDevice, analytic_nodes_MeV.begin(),
+                   analytic_nodes_MeV.end(), analytic_nodes.begin());
+  return EnergyNodes{analytic_nodes.data(), int(analytic_nodes.size())};
+}
 
 // Slots of the count pass's device tally: created packets per species, then
 // the (cell, species, bin) entries whose N_p is not an acceptable count.
@@ -175,17 +190,8 @@ extern "C" void MCNuX_Emission(CCTK_ARGUMENTS) {
   const double dt = cctk_delta_time; // coordinate, code units
   const double E_p_MeV = E_p;
 
-  // The energy nodes, on the device; analytic_nodes outlives every kernel.
-  amrex::Gpu::DeviceVector<double> analytic_nodes;
-  if (!table_mode) {
-    analytic_nodes.resize(analytic_nodes_MeV.size());
-    amrex::Gpu::copy(amrex::Gpu::hostToDevice, analytic_nodes_MeV.begin(),
-                     analytic_nodes_MeV.end(), analytic_nodes.begin());
-  }
-  const EnergyNodes nodes =
-      table_mode
-          ? resident_energy_nodes()
-          : EnergyNodes{analytic_nodes.data(), int(analytic_nodes.size())};
+  amrex::Gpu::DeviceVector<double> analytic_nodes; // outlives every kernel
+  const EnergyNodes nodes = emission_energy_nodes(table_mode, analytic_nodes);
   const int nbins = num_energy_bins(nodes.count);
 
   const MetricGroups mgroups = metric_groups();
@@ -349,10 +355,7 @@ extern "C" void MCNuX_Emission(CCTK_ARGUMENTS) {
           // patched separately). Explicit scheme: no FP op added.
           if (trp.relabeled) {
             const double alpha =
-                (trp.alpha_fixed > 0.0)
-                    ? trp.alpha_fixed
-                    : alpha_select(opacity_cgs_to_code(co.kappa_a), trp_dt_c,
-                                   trp.xi);
+                effective_alpha(trp, opacity_cgs_to_code(co.kappa_a), trp_dt_c);
             eta_spectral = alpha * eta_spectral;
           }
           const double eta_b = bin_integrated_eta(eta_spectral, bin_width(bin));
@@ -908,6 +911,128 @@ extern "C" void MCNuX_StatsEmission(CCTK_ARGUMENTS) {
     put(12, zscore(sum / Nd, 0.5, sigma_uniform_mean(Nd)));
     put(13, zscore(sum2 / Nd, 1.0 / 3.0, sigma_uniform_second_moment(Nd)));
   }
+}
+
+// ---------------------------------------------------------------------------
+// Per-cell check of the alpha-selection rule ([MCNX-TRP-04])
+// ---------------------------------------------------------------------------
+
+// Evaluate alpha on the count law's (cell, species, bin) grid, as the drivers
+// do, and write to MCNuX::mcnux_trp_alpha_diag: the maximum kappa_a' Dt_c, the
+// number of cells where it exceeds xi, the number of cells where alpha is not
+// bitwise min(1, xi/(kappa_a Dt_c)), and the minimum alpha. The table is the
+// verdict: a violation does not abort the run.
+extern "C" void MCNuX_TrpAlphaDiag(CCTK_ARGUMENTS) {
+  DECLARE_CCTK_ARGUMENTS_MCNuX_TrpAlphaDiag;
+  DECLARE_CCTK_PARAMETERS;
+
+  constexpr int num_slots = 4;
+  const int gi = CCTK_GroupIndex("MCNuX::mcnux_trp_alpha_diag");
+  if (gi < 0)
+    CCTK_VERROR("MCNuX::mcnux_trp_alpha_diag is not a known group");
+  const CCTK_INT *const *const sizes = CCTK_GroupSizesI(gi);
+  if (!sizes || CCTK_GroupDimI(gi) != 1)
+    CCTK_VERROR(
+        "MCNuX::mcnux_trp_alpha_diag must be a 1-dimensional grid array");
+  if (int(*sizes[0]) != num_slots)
+    CCTK_VERROR("MCNuX::mcnux_trp_alpha_diag has SIZE=%d but "
+                "MCNuX_TrpAlphaDiag writes %d slots; the two must agree "
+                "(MCNuX/interface.ccl)",
+                int(*sizes[0]), num_slots);
+
+  const CoefficientSource src = selected_coefficient_source();
+  const AnalyticOpacityParams ap = analytic_params_from_parameters();
+  const TrpParams trp = trp_params_from_parameters();
+  const bool table_mode = src == CoefficientSource::Table;
+  // A null counter: this check must not add to the run's clamp tally.
+  const RangedTableCoefficients table_eval =
+      table_mode ? resident_table_coefficients(nullptr)
+                 : RangedTableCoefficients{};
+  amrex::Gpu::DeviceVector<double> analytic_nodes; // outlives every kernel
+  const EnergyNodes nodes = emission_energy_nodes(table_mode, analytic_nodes);
+  const int nbins = num_energy_bins(nodes.count);
+
+  const HydroGroups hgroups = hydro_groups();
+
+  amrex::ReduceOps<amrex::ReduceOpMax, amrex::ReduceOpSum, amrex::ReduceOpSum,
+                   amrex::ReduceOpMin>
+      reduce_ops;
+  amrex::ReduceData<amrex::Real, amrex::Long, amrex::Long, amrex::Real>
+      reduce_data(reduce_ops);
+  using ReduceTuple = typename decltype(reduce_data)::Type;
+
+  for (int patch = 0; patch < CarpetX::num_patches(); ++patch) {
+    const int nlevels = CarpetX::num_levels(CarpetX::patch_t{patch});
+    for (int level = 0; level < nlevels; ++level) {
+      const CarpetX::level_t level_h = level_handle(patch, level);
+      const amrex::Geometry &geom = CarpetX::geometry(level_h);
+      // Cell light-crossing time, as in MCNuX_Emission.
+      const double dt_c = std::min(
+          geom.CellSize(0), std::min(geom.CellSize(1), geom.CellSize(2)));
+
+      const amrex::MultiFab &rho_mf = group_data(level_h, hgroups.rho);
+      for (amrex::MFIter mfi(rho_mf, false); mfi.isValid(); ++mfi) {
+        const CellFluidGather fgather =
+            make_fluid_gather(level_h, hgroups, mfi.index());
+
+        reduce_ops.eval(
+            mfi.validbox(), reduce_data,
+            [=] AMREX_GPU_DEVICE(int i, int j, int k) noexcept -> ReduceTuple {
+              const int ic[3] = {i, j, k};
+              const FluidSample fs = fgather.at_cell(ic);
+
+              double max_x_p = 0.0;
+              double min_alpha = 1.0;
+              bool violates = false;
+              bool mismatch = false;
+              for (int sidx = 0; sidx < NUM_SPECIES; ++sidx) {
+                for (int b = 0; b < nbins; ++b) {
+                  const EnergyBin bin = energy_bin(nodes.E_MeV, nodes.count, b);
+                  const Coefficients co = evaluate_coefficients(
+                      src, ap, table_eval, static_cast<Species>(sidx),
+                      bin_center_energy(bin), fs.state);
+                  const double kappa_a = opacity_cgs_to_code(co.kappa_a);
+                  const double alpha = effective_alpha(trp, kappa_a, dt_c);
+                  const double x_p =
+                      relabel(0.0, kappa_a, 0.0, alpha).kappa_a_p * dt_c;
+
+                  // The spec's formula, written out here on purpose: going
+                  // through alpha_select would compare the rule with itself.
+                  const double x = kappa_a * dt_c;
+                  const double quotient = x == 0.0 ? 1.0 : trp.xi / x;
+                  const double alpha_spec = quotient < 1.0 ? quotient : 1.0;
+
+                  // Negated comparisons, so that NaN counts as a failure.
+                  violates = violates || !(x_p <= trp.xi);
+                  mismatch = mismatch || !(alpha == alpha_spec);
+                  max_x_p = x_p > max_x_p ? x_p : max_x_p;
+                  min_alpha = alpha < min_alpha ? alpha : min_alpha;
+                }
+              }
+              return {max_x_p, amrex::Long(violates), amrex::Long(mismatch),
+                      min_alpha};
+            });
+      }
+    }
+  }
+
+  const ReduceTuple local = reduce_data.value(reduce_ops);
+  amrex::Real max_x_p = amrex::get<0>(local);
+  amrex::Long counts[2] = {amrex::get<1>(local), amrex::get<2>(local)};
+  amrex::Real min_alpha = amrex::get<3>(local);
+  amrex::ParallelDescriptor::ReduceRealMax(max_x_p);
+  amrex::ParallelDescriptor::ReduceLongSum(counts, 2);
+  amrex::ParallelDescriptor::ReduceRealMin(min_alpha);
+
+  trp_alpha_check[0] = max_x_p;
+  trp_alpha_check[1] = CCTK_REAL(counts[0]);
+  trp_alpha_check[2] = CCTK_REAL(counts[1]);
+  trp_alpha_check[3] = min_alpha;
+
+  CCTK_VINFO("MCNuX alpha selection: max kappa_a' Dt_c %.17g (xi %g), "
+             "violating cells %ld, alpha-mismatch cells %ld, min alpha %.17g",
+             double(max_x_p), trp.xi, long(counts[0]), long(counts[1]),
+             double(min_alpha));
 }
 
 } // namespace MCNuX

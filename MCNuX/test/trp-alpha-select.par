@@ -1,0 +1,103 @@
+# trp-alpha-select — the per-cell check of the alpha-selection rule
+# alpha = min(1, xi/(kappa_a Dt_c)) of specs/trapped-regime-treatment.md
+# [MCNX-TRP-04], in a relabeled run with both packet drivers on.
+#
+# Dt_c = dx = 0.25 in code units. The three species cover the rule's branches:
+#
+#     species     kappa_a0 [1/cm]   kappa_a Dt_c   alpha
+#     nu_e           4.0e-5            1.477       0.3386  (xi/(kappa_a Dt_c))
+#     nu_e_bar       1.0e-5            0.369       1       (below xi)
+#     nu_x           0                 0           1       (transparent)
+#
+# The analytic opacities are uniform in space, so alpha varies between species,
+# not between cells. Expected at every iteration, including 0:
+#
+#     row 0  maximum kappa_a' Dt_c       0.5 (= xi)
+#     row 1  cells violating the bound   0
+#     row 2  cells with a wrong alpha    0
+#     row 3  minimum alpha               0.3386
+#
+# ODESolvers must be active: ADMBaseX and HydroBaseX initial data are both
+# scheduled IN ODESolvers_Initial, and the check reads the fluid.
+
+ActiveThorns = "
+    CarpetX
+    IOUtil
+    ODESolvers
+    ADMBaseX
+    HydroBaseX
+    MCNuX
+    TestMCNuX
+"
+
+# Mandatory for any MCNuX run: CarpetX's own CCTK_PARAMCHECK routine rejects
+# every other presync mode.
+Cactus::presync_mode = "mixed-error"
+
+# Both runtime drivers on, synthetic fixtures off.
+MCNuX::enable_emission = yes
+MCNuX::enable_interactions = yes
+MCNuX::test_emission = no
+MCNuX::test_ledger_closure = no
+MCNuX::test_id_contract = yes
+MCNuX::test_synthetic_packets = no
+MCNuX::test_synthetic_deposit = no
+MCNuX::test_fluid_gather = no
+MCNuX::run_selftests = no
+
+# The subject of this benchmark. xi is not the default, so that a run ignoring
+# it fails.
+MCNuX::trapped_scheme = "relabeled"
+MCNuX::trp_xi = 0.5
+MCNuX::test_trp_alpha_diag = yes
+
+# The pinned primary seed (the rng_seed default, restated) and the default
+# target packet energy, restated for determinism-audit clarity.
+MCNuX::rng_seed = 1296518744
+MCNuX::E_p = 10.0
+
+# One species per branch of the rule (see the header); only nu_e emits and
+# scatters.
+MCNuX::opacity_source = "analytic"
+MCNuX::kappa_a0[0] = 4.0e-5
+MCNuX::kappa_a0[1] = 1.0e-5
+MCNuX::kappa_a0[2] = 0.0
+MCNuX::kappa_s0[0] = 5.0e-5
+MCNuX::eta_scale[0] = 1.0e-49
+MCNuX::eta_scale[1] = 0.0
+MCNuX::eta_scale[2] = 0.0
+
+# Flat background: the ADMBaseX defaults, restated.
+ADMBaseX::initial_data = "Cartesian Minkowski"
+ADMBaseX::initial_lapse = "one"
+ADMBaseX::initial_shift = "zero"
+
+# Uniform fluid everywhere (T0 > 0: the analytic Kirchhoff form divides
+# by T).
+HydroBaseX::initial_hydro = "equilibration box"
+TestMCNuX::rho0 = 1.0e12
+TestMCNuX::T0 = 5.0
+TestMCNuX::Ye0 = 0.25
+
+# 8^3 cells over the CarpetX default domain [-1, 1]^3 (dx = 0.25; default
+# dtfac gives dt = 0.125).
+CarpetX::ncells_x = 8
+CarpetX::ncells_y = 8
+CarpetX::ncells_z = 8
+
+Cactus::cctk_itlast = 4
+
+IO::out_dir = $parfile
+IO::out_every = 1
+IO::parfile_write = no
+
+# Keep the column-label header but drop IOUtil's creation date, hostname, and
+# absolute parameter-file path (see unit-selftest.par).
+IO::out_fileinfo = "axis labels"
+
+CarpetX::out_metadata = no
+
+# The golden data: the four-slot check, one file per iteration.
+CarpetX::out_tsv_vars = "
+    MCNuX::mcnux_trp_alpha_diag
+"

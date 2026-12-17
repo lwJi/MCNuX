@@ -44,6 +44,17 @@ extern "C" void MCNuX_ParamCheck(CCTK_ARGUMENTS) {
         "emission and event sampling together ([MCNX-TRP-02]), and that is "
         "not yet verified with the weaklib tables ([MCNX-GPU-10]). Use the "
         "analytic coefficient source, or keep the explicit scheme.");
+  // The alpha check ([MCNX-TRP-04]) tests the selection rule, which only the
+  // relabeled scheme without a fixed alpha uses; a fixed alpha may exceed the
+  // bound legitimately.
+  if (test_trp_alpha_diag && (!CCTK_EQUALS(trapped_scheme, "relabeled") ||
+                              trp_alpha_fixed > 0.0))
+    CCTK_VERROR(
+        "MCNuX::test_trp_alpha_diag = yes requires MCNuX::trapped_scheme = "
+        "\"relabeled\" and no fixed alpha (MCNuX::trp_alpha_fixed = -1): it "
+        "checks the alpha-selection rule, which is not in use otherwise "
+        "([MCNX-TRP-04]). Select the rule, or turn the check off.");
+
   // Ledger-closure auditability guard ([MCNX-HYD-05]): the synthetic-deposit
   // fixture normalizes with synthfix::dV * synthfix::dt = 0.5 while the real
   // emission contributor normalizes with the grid's cell volume times the

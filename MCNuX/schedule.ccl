@@ -435,6 +435,38 @@ if (test_clamp_diag)
   } "Report the run-cumulative table-range clamp counts"
 }
 
+# Per-cell check of the alpha-selection rule of
+# specs/trapped-regime-treatment.md [MCNX-TRP-04] (the `trp-alpha-select`
+# benchmark). Both legs evaluate the actual fluid state.
+
+if (test_trp_alpha_diag)
+{
+  STORAGE: mcnux_trp_alpha_diag
+
+  SCHEDULE MCNuX_TrpAlphaDiag AT initial AFTER ODESolvers_Initial
+  {
+    LANG: C
+    OPTIONS: global
+    READS: HydroBaseX::rho(everywhere)
+    READS: HydroBaseX::vel(everywhere)
+    READS: HydroBaseX::temperature(everywhere)
+    READS: HydroBaseX::Ye(everywhere)
+    WRITES: MCNuX::mcnux_trp_alpha_diag(everywhere)
+  } "Check the alpha-selection rule in every cell (initial data)"
+
+  SCHEDULE MCNuX_TrpAlphaDiag IN MCNuX_TransportStep AFTER MCNuX_AddToSourceTerms
+  {
+    LANG: C
+    OPTIONS: global
+    READS: HydroBaseX::rho(everywhere)
+    READS: HydroBaseX::vel(everywhere)
+    READS: HydroBaseX::temperature(everywhere)
+    READS: HydroBaseX::Ye(everywhere)
+    READS: MCNuX::mcnux_trp_alpha_diag(everywhere)
+    WRITES: MCNuX::mcnux_trp_alpha_diag(everywhere)
+  } "Check the alpha-selection rule in every cell"
+}
+
 # Fluid-state/four-velocity gather diagnostic of
 # specs/neutrino-matter-interactions.md ([MCNX-INT-05]: cell-centered fluid
 # state of the packet's containing cell, direct one-cell read; inputs table:
