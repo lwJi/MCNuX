@@ -22,7 +22,7 @@
 //     realizes probability exactly N_p - floor(N_p): u == 0 fires whenever
 //     frac > 0, and an exactly-integer N_p can never round up.
 //   * [MCNX-PKT-03] — per-packet initialization: fluid-frame energy
-//     nu = 0.5 (E_{b-1} + E_b) (the bin center, EXACT — energies are never
+//     nu = 0.5 (E_b + E_{b+1}) (the bin center, EXACT — energies are never
 //     drawn continuously in the baseline) and weight N = E_p/nu (each packet
 //     carries fluid-frame energy E_p). This assigned nu is a DIFFERENT
 //     quantity from mcnux_interactions.hxx's fluid_frame_energy() (which
@@ -86,7 +86,7 @@ namespace MCNuX {
 // Bin-integrated emissivity bridge  [MCNX-OPA-04] producer formula
 // ---------------------------------------------------------------------------
 
-// eta_b = eta(s, E_b) * dE_b: converts the SPECTRAL emissivity of the
+// eta_b = eta(s, nu_b) * dE_b: converts the SPECTRAL emissivity of the
 // coefficient interface (Coefficients.eta, MeV cm^-3 s^-1 MeV^-1 in the
 // Kirchhoff form's units) to the bin-integrated eta_b the count law consumes.
 // The bin width dE_b comes from the caller's grid (deferred to the creation
@@ -155,14 +155,14 @@ constexpr double packet_weight(double E_p, double nu) noexcept {
 // Energy-bin grid  [MCNX-OPA-04] (dE_b), [MCNX-PKT-03] (bin-center nu)
 // ---------------------------------------------------------------------------
 //
-// Nodes-as-edges convention — NO SPEC PINS THIS CHOICE (the
-// mcnux_fluid.hxx containing-cell precedent for documenting an
-// implementation decision): the spec pins only the center-of-edges energy
-// (bin b = [E_{b-1}, E_b], nu = 0.5 (E_{b-1} + E_b),
-// specs/packet-representation-and-sampling.md) and the producer formula
-// eta_b = eta(s, E_b) * dE_b with dE_b "the bin width of the tabulated
-// energy grid" ([MCNX-OPA-04]). We pin the bin EDGES at the tabulated
-// energy nodes themselves: given N strictly-increasing linear-MeV nodes
+// Nodes-as-edges convention, pinned by [MCNX-PKT-03]
+// (specs/packet-representation-and-sampling.md) and [MCNX-OPA-04]
+// (specs/opacity-eos-evaluation.md): the energy nodes are the bin EDGES.
+// Bin b = [E_b, E_{b+1}] has center nu_b = 0.5 (E_b + E_{b+1}) and width
+// dE_b = E_{b+1} - E_b, and the producer formula is
+// eta_b = eta(s, nu_b) * dE_b.
+//
+// In terms of the code below: given N strictly-increasing linear-MeV nodes
 // E[0..N-1] there are N-1 bins, bin b (0-based) spanning [E[b], E[b+1]],
 // so dE_b = E[b+1] - E[b] is literally the tabulated grid spacing, the bin
 // center is always strictly inside table bounds (eta is interpolated there
@@ -173,7 +173,7 @@ constexpr double packet_weight(double E_p, double nu) noexcept {
 // spot-checked by the E_lo < E_hi assert). For the baseline tables they are
 // the file's own nodes, never 10^x of the log10 nodes the opacity kernels
 // interpolate on (BaselineTableViews.emab_LogEs): that is not bitwise the
-// same. The optional bin edge/width arrays of some table files are ignored.
+// same. [MCNX-OPA-04]: the files' optional Edge/Width arrays are ignored.
 //
 // Cadence contract for the count-law path ([MCNX-PKT-02]/[MCNX-PKT-06]
 // count-law determinism): bin_integrated_eta is evaluated exactly once per
@@ -543,7 +543,7 @@ static_assert(bin_center_energy(10.5, 12.5) == 11.5,
 static_assert(packet_weight(10.0, 2.5) == 4.0,
               "[MCNX-PKT-03] packet weight is N = E_p/nu");
 static_assert(bin_integrated_eta(2.5, 4.0) == 10.0,
-              "[MCNX-OPA-04] eta_b = eta(s, E_b) * dE_b (bin-integration "
+              "[MCNX-OPA-04] eta_b = eta(s, nu_b) * dE_b (bin-integration "
               "bridge from the spectral coefficient interface)");
 static_assert(detail::cell_key_fixture_holds(),
               "[MCNX-PKT-05] K_cell packing must match the hand-composed "

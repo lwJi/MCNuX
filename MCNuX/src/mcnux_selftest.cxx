@@ -175,7 +175,7 @@
 // 121       emission.init.weight                  [MCNX-PKT-03] (N = E_p/nu,
 //                                                 exact binary fixture)
 // 122       emission.eta.bin_integral             [MCNX-OPA-04] (eta_b =
-//                                                 eta(s, E_b) * dE_b bridge,
+//                                                 eta(s, nu_b) * dE_b bridge,
 //                                                 exact)
 // 123       emission.key.bit_exact                [MCNX-PKT-05] (K_cell vs
 //                                                 hand-computed uint64

@@ -214,10 +214,10 @@ species; NES/Pair `(nEp, nE, nMom, nT, nEta) = (40, 40, 4, 81, 120)`; Brem
   Φ₀, not itself a rate. `4π E² Φ₀` is the total elastic rate, matching the isotropic outgoing redraw of
   [neutrino-matter-interactions](./neutrino-matter-interactions.md) (see Open questions for the normalization);
   the E in `E²` is the energy used for the lookup, i.e. the clamped value under [MCNX-OPA-06]. The l = 1 slice
-  is not consumed by the baseline. The bin-integrated emissivity consumed by emission
-  sampling is `η_b(s) = η(s, E_b) ΔE_b` with `E_b` the bin center and `ΔE_b` the bin
-  width of the tabulated energy grid. NES, Pair, and Brem are **not** assembled into
-  baseline rates (structured open question below).
+  is not consumed by the baseline. Emission sampling consumes the bin-integrated emissivity `η_b(s) = η(s, ν_b) ΔE_b`,
+  with center `ν_b = 0.5 (E_b + E_{b+1})` and width `ΔE_b = E_{b+1} − E_b`: the N nodes `E_0 < … < E_{N−1}` of the EmAb
+  energy axis are the edges of N−1 bins `b = 0 … N−2`; optional `Edge`/`Width` arrays are ignored (see Open questions).
+  NES, Pair, and Brem are **not** assembled into baseline rates (structured open question below).
 
 - **[MCNX-OPA-05] νx mapping (exact tier).** The production EmAb/Iso tables carry
   exactly two species datasets (`Electron Neutrino`, `Electron Antineutrino`); νx is
@@ -386,3 +386,10 @@ matrix.
   default pending an owner decision; the alternative is the transport form
   `4π E² (Φ₀ − Φ₁/3)`. An isotropic redraw at the total rate neglects the Φ₁ anisotropy;
   the magnitude check is too coarse to distinguish the two forms.
+- **Assumption: energy nodes are bin edges (default; owner decision pending).** The bins of [MCNX-OPA-04] are those of
+  [MCNX-PKT-03] ([packet-representation-and-sampling](./packet-representation-and-sampling.md)): 39 bins on the
+  40-node production EmAb axis. Each center `ν_b` lies strictly between two nodes, so `η(s, ν_b)` is interpolated in
+  log10 E and never needs the energy clamp of [MCNX-OPA-06] on that axis. A table file may also carry `Edge` (N+1
+  values) and `Width` (N values) under `/EnergyGrid` (`WeakLibInterp/specs/table-format-and-io.md`); among the
+  committed snapshots only the Iso file does. They describe N cells, one per node, which is a different binning;
+  MCNuX deliberately uses them nowhere. The NES/Pair/Brem indices `iEp, iE` address nodes, not these bins.

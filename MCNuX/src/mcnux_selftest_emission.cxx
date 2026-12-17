@@ -85,7 +85,7 @@ void append_emission_rows(Battery &b) {
   b.add_exact("emission.init.weight", packet_weight(fix_E_p, 0.625), 4.0);
 
   // --- Row 122: [MCNX-OPA-04] the bin-integration bridge eta_b =
-  // eta(s, E_b) * dE_b from the spectral coefficient interface, exact. ---
+  // eta(s, nu_b) * dE_b from the spectral coefficient interface, exact. ---
   b.add_exact("emission.eta.bin_integral", bin_integrated_eta(2.5, 4.0), 10.0);
 
   // --- Row 123: [MCNX-PKT-05] K_cell packing, bit-exact against the

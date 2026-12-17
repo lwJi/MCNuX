@@ -104,11 +104,11 @@ Output: the set of newly created packets with the state above.
   ([opacity-eos-evaluation](./opacity-eos-evaluation.md)) and never again downstream
   (`N` already counts all lumped states).
 
-- **[MCNX-PKT-03] Per-packet initialization (restated; provenance arXiv:1708.08452
-  Eq. 18 prose; bin-center choice arXiv:1706.06187).** Every packet created in bin
-  `b = [E_{b−1}, E_b]` is initialized with:
+- **[MCNX-PKT-03] Per-packet initialization (restated; provenance arXiv:1708.08452 Eq. 18 prose; bin-center choice
+  arXiv:1706.06187).** The N nodes `E_0 < … < E_{N−1}` (MeV) of the emission energy grid are the bin **edges**: bin
+  `b = [E_b, E_{b+1}]`, `b = 0 … N−2`, N−1 bins (see Open questions). Every packet created in bin `b` is initialized with:
 
-  - fluid-frame energy `ν = 0.5 (E_{b−1} + E_b)` (the bin center, exact — energies are
+  - fluid-frame energy `ν = ν_b`, with `ν_b = 0.5 (E_b + E_{b+1})` (the arithmetic bin center, exact — energies are
     never drawn continuously in the baseline);
   - weight `N = E_p/ν` (so each packet carries fluid-frame energy `E_p`);
   - position drawn uniformly in the cell's coordinate volume (three independent uniform
@@ -145,8 +145,8 @@ Output: the set of newly created packets with the state above.
   stateful device RNG is forbidden for them. The pinned assignment:
 
   - **Cell-level count draw** (the Bernoulli of [MCNX-PKT-02]): `q = K_cell`,
-    `e = n` (the transport-step index, counted from 0), `k = 3b + s` (bin b, species
-    s). The cell key is
+    `e = n` (the transport-step index, counted from 0), `k = 3b + s` (bin b of
+    [MCNX-PKT-03], counted from 0; species s). The cell key is
 
     ```text
     K_cell = 2⁶³ + patch·2⁵⁶ + level·2⁴⁸ + (k_c−k₀)·2³² + (j_c−j₀)·2¹⁶ + (i_c−i₀)
@@ -242,6 +242,14 @@ literal `g = 4`, and the phrase `exactly once, at packet creation`; and that its
   are the creation cell's cell-centered values (no sub-cell fluid interpolation at
   emission); the metric at the drawn position uses the gather contract of
   [geodesic-propagation](./geodesic-propagation.md).
+- **Assumption: tabulated energy nodes are bin edges (default; owner decision pending).** With the table source, the
+  emission energy grid of [MCNX-PKT-03] is the EmAb table's energy axis: its nodes in linear MeV exactly as stored in
+  the file, never rebuilt from their log10. The 40-node production grid gives 39 bins that cover exactly
+  `[E_0, E_39]`; there are no outer half-bins. The optional `Edge`/`Width` arrays of the table files are ignored
+  ([MCNX-OPA-04] of [opacity-eos-evaluation](./opacity-eos-evaluation.md)). The analytic source has no tabulated
+  grid; its nodes are an implementation choice, binned by the same rule. The cited papers are provenance for the
+  bin-center energy only, not for this choice of edges. Treating the nodes as bin centers instead would change the
+  emitted spectrum and total, so it would be a spec change, not an implementation choice.
 - **Open question: packet-count control.** `E_p` is the only packet-count control
   pinned at baseline (per the source paper). Weight windowing, splitting/rouletting,
   or per-region `E_p` would modify [MCNX-PKT-02]'s realized counts and must be
