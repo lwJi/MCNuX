@@ -48,6 +48,7 @@
 #include "mcnux_gather.hxx" // includes <carpetx.hxx>
 
 #include "mcnux_advance.hxx"
+#include "mcnux_clamp.hxx"
 #include "mcnux_coefficients.hxx"
 #include "mcnux_deposit.hxx"
 #include "mcnux_emission.hxx" // packet_rng_key
@@ -63,6 +64,7 @@
 #include "mcnux_stats_scatterbox.hxx"
 #include "mcnux_stats_writer.hxx"
 #include "mcnux_table_range.hxx"
+#include "mcnux_table_residency.hxx"
 #include "mcnux_tetrad.hxx"
 #include "mcnux_trp.hxx"
 #include "mcnux_units.hxx"
@@ -123,6 +125,11 @@ void fold_episode_audit(const amrex::Gpu::DeviceVector<double> &audit_dev,
              "%ld absorption events, max %ld episodes/packet (cap %d)",
              who, long(a[11]), long(a[10]), long(a[13]), long(a[12]),
              max_episodes_per_step);
+
+  if (a[14] != 0.0)
+    CCTK_VERROR("MCNuX episode %s: %ld table evaluations returned a "
+                "coefficient that is not finite ([MCNX-INT-05])",
+                who, long(a[14]));
 }
 
 extern "C" void MCNuX_EpisodeDriver(CCTK_ARGUMENTS) {
@@ -130,22 +137,25 @@ extern "C" void MCNuX_EpisodeDriver(CCTK_ARGUMENTS) {
   DECLARE_CCTK_PARAMETERS;
 
 
-  // Captured once per step, host side (the mcnux_emission.cxx shape). The
-  // table slot is a RangedTableCoefficients with default (null) views —
-  // safe because MCNuX_ParamCheck forbids enable_interactions with
-  // opacity_source = "table", so the Analytic branch of
-  // evaluate_coefficients never invokes it; with no table evaluation there
-  // is nothing to count, so its clamp counters stay null too (a table
-  // consumer passes a device buffer, mcnux_clamp.hxx). [MCNX-INT-05]: the
-  // single narrow evaluate_coefficients expression below is where the
-  // trapped-regime relabeling of mcnux_trp.hxx substitutes (event-sampling
-  // law only, [MCNX-TRP-02]) when trapped_scheme = "relabeled"; with the
-  // default explicit scheme the sampling expressions are byte-for-byte the
-  // baseline.
+  // Captured once per step, host side (the mcnux_emission.cxx shape).
+  // [MCNX-INT-05]: the single narrow evaluate_coefficients expression of
+  // EpisodeAdvance (mcnux_advance.hxx) is where the trapped-regime relabeling
+  // of mcnux_trp.hxx substitutes (event-sampling law only, [MCNX-TRP-02])
+  // when trapped_scheme = "relabeled"; with the default explicit scheme the
+  // sampling expressions are byte-for-byte the baseline.
   const CoefficientSource src = selected_coefficient_source();
   const AnalyticOpacityParams ap = analytic_params_from_parameters();
   const TrpParams trp = trp_params_from_parameters();
-  const RangedTableCoefficients table_eval{};
+
+  // With the table source, the run's resident tables, counting range clamps
+  // into one buffer for the whole step ([MCNX-GPU-09], [MCNX-GPU-11]). With
+  // the analytic source nothing is resident, and evaluate_coefficients never
+  // invokes the table slot, so it keeps its null views.
+  const bool table_mode = src == CoefficientSource::Table;
+  amrex::Gpu::DeviceVector<ClampCounters> clamps(1, ClampCounters{});
+  const RangedTableCoefficients table_eval =
+      table_mode ? resident_table_coefficients(clamps.data())
+                 : RangedTableCoefficients{};
 
   const std::uint64_t S = static_cast<std::uint64_t>(rng_seed);
   const double dt_step = cctk_delta_time; // coordinate, code units
@@ -237,6 +247,8 @@ extern "C" void MCNuX_EpisodeDriver(CCTK_ARGUMENTS) {
   // step's escapes into the run-cumulative tally ([MCNX-GPU-05]).
   fold_episode_audit(audit_dev, "driver");
   fold_escape_tally(esc_dev);
+  if (table_mode)
+    fold_clamp_counters(clamps);
 
   // Fold the step's scattering statistics into the run-cumulative
   // accumulator (the stats-scatterbox benchmark; the g_absorbed_run_count

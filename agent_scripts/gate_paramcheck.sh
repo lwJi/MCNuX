@@ -4,7 +4,7 @@
 #   - specs/carpetx-thorn-integration.md [MCNX-CTX-06] ("Paramcheck guard
 #     (exact)"): CarpetX::use_subcycling = yes;
 #   - specs/particle-container-and-gpu.md [MCNX-GPU-10]: the table coefficient
-#     source combined with emission, interactions or the relabeled scheme;
+#     source combined with emission or the relabeled scheme;
 #   - the packet-id collision ([MCNX-GPU-04]) of the synthetic packet seeder
 #     with the emission loop;
 # and the table load of MCNuX_LoadTables:
@@ -13,9 +13,14 @@
 #   - [MCNX-GPU-09], [MCNX-OPA-01]: that run uploads the tables once, and in
 #     every step the coefficients evaluated in packet kernels are bitwise equal
 #     to the host evaluation and to the WeakLibInterp kernels.
-# For each, the rejected parameter file must abort at CCTK_PARAMCHECK with
+# For each guard, the rejected parameter file must abort at CCTK_PARAMCHECK with
 # that guard's own error, and the identical file with one parameter flipped
-# must run. The table-load cases need the production tables under
+# must run. Interactions with the table source are no longer guarded, so they are
+# checked by valid runs only: they consume the resident tables, never absorb a
+# nu_x, report their range clamps and repeat exactly ([MCNX-GPU-10],
+# [MCNX-GPU-11], [MCNX-OPA-05]).
+#
+# The table-load and table-interaction cases need the production tables under
 # $HOME/Datas/wl_tables (agent_scripts/sandbox/setup.sh), except for the
 # missing-file abort; without them (CI) the rest is reported as skipped.
 #
@@ -160,24 +165,97 @@ gate_case() { # <key> <abort name> <expected message> <ok name> [<evidence>...]
   check_run "$ok" "$@" || rc=1
 }
 
+# Reductions of a run's log, all over the whole run.
+episode_lines() { # <name>
+  grep -F 'MCNuX episode driver:' "$outdir/$1.log"
+}
+
+clamp_lines() { # <name>; the initial leg prints a zero line before any step
+  grep -F 'MCNuX table clamps since the start of the run:' "$outdir/$1.log"
+}
+
+episode_total() { # <name> <quantity, as worded in the episode lines>
+  episode_lines "$1" |
+    sed -n "s/.*[ ,]\([0-9][0-9]*\) $2,.*/\1/p" |
+    awk '{ n += $1 } END { print n + 0 }'
+}
+
+# The final clamp totals, against the expected "E <n>, rho <n>, T <n>, Ye <n>".
+check_clamps() { # <name> <expected totals>
+  local name="$1" expected="$2" totals
+  totals=$(clamp_lines "$name" | tail -1 | sed 's/.*start of the run: //')
+  if [ "$totals" != "$expected" ]; then
+    echo "✗ $name: final table clamps are \"$totals\" (expected \"$expected\")"
+    return 1
+  fi
+  echo "✓ $name: final table clamps are $totals"
+}
+
+# Who was absorbed, from the final packet table. The row of an absorbed packet
+# is all zero; a live packet has pk_pt != 0 (column 10). Rows 2, 5 and 7
+# (column 3) are the nu_x of the "table" fixture in MCNuX/src/mcnux_geodesic.cxx.
+check_absorbed_species() { # <name>
+  local name="$1" counts
+  local table="$outdir/$name/mcnux-mcnux_packet_diag.it000004.x.tsv"
+  if [ ! -r "$table" ]; then
+    echo "✗ $name: missing packet table $table"
+    return 1
+  fi
+  counts=$(awk '!/^#/ && NF >= 10 {
+      nux = ($3 == 2 || $3 == 5 || $3 == 7)
+      rows++
+      if ($10 + 0 == 0) { if (nux) x++; else e++ }
+    } END { print rows + 0, x + 0, e + 0 }' "$table")
+  set -- $counts
+  if [ "$1" -ne 8 ] || [ "$2" -ne 0 ] || [ "$3" -lt 1 ]; then
+    echo "✗ $name: $1 packet rows, $2 nu_x and $3 electron-type packets absorbed (expected 8, 0 and at least 1)"
+    return 1
+  fi
+  if [ "$(episode_total "$name" 'absorption events')" -ne "$3" ]; then
+    echo "✗ $name: the logged absorption events do not match the $3 absorbed packets"
+    return 1
+  fi
+  echo "✓ $name: $3 electron-type packets absorbed, no nu_x"
+}
+
+# Run the parfile a second time: its files, episode counts and clamp counts must
+# not change. Keeps the first run as <name>.first{,.log}.
+check_repeatable() { # <name>
+  local name="$1" first="$1.first"
+  rm -rf "${outdir:?}/$first"
+  if ! ls "$outdir/$name"/*.tsv > /dev/null 2>&1; then
+    echo "✗ $name: no TSV output to compare"
+    return 1
+  fi
+  mv "$outdir/$name" "$outdir/$first"
+  mv "$outdir/$name.log" "$outdir/$first.log"
+  if ! run_case "$name"; then
+    echo "✗ $name: second run failed"
+    tail -20 "$outdir/$name.log"
+    return 1
+  fi
+  if ! diff -r "$outdir/$first" "$outdir/$name" > "$outdir/$name.diff" 2>&1 ||
+     [ "$(episode_lines "$first")" != "$(episode_lines "$name")" ] ||
+     [ "$(clamp_lines "$first")" != "$(clamp_lines "$name")" ]; then
+    echo "✗ $name: two runs differ (files: $outdir/$name.diff; logs: $first.log, $name.log)"
+    return 1
+  fi
+  echo "✓ $name: two runs are identical"
+}
+
 # [MCNX-CTX-06] single-rate pin.
 gate_case 'CarpetX::use_subcycling' \
   subcycling_yes 'MCNuX requires CarpetX::use_subcycling = no' \
   subcycling_no
 
-# [MCNX-GPU-10] table-mode guards. These cases assert today's state: the
-# relaxation criteria (a)-(d) are unmet, so every table combination must
-# abort. Once one consumer meets them, its guard must be relaxed and its case
-# here becomes a table-mode smoke run; the cases are separate entries so that
-# each can flip on its own.
+# [MCNX-GPU-10] table-mode guards of the combinations that do not meet the
+# relaxation criteria (a)-(d) yet. Once one does, its guard must be relaxed and
+# its case here becomes a table-mode run, as for interactions below.
 gate_case 'MCNuX::opacity_source' \
-  table_emission_abort 'MCNuX::enable_emission = yes requires MCNuX::opacity_source = "analytic": no table-residency layer exists yet' \
+  table_emission_abort 'MCNuX::enable_emission = yes requires MCNuX::opacity_source = "analytic": the emission loop does not evaluate the resident weaklib tables yet' \
   table_emission_ok 'MCNuX transport step 2:' 'MCNuX emission step 1: created'
 gate_case 'MCNuX::opacity_source' \
-  table_interactions_abort 'MCNuX::enable_interactions = yes requires MCNuX::opacity_source = "analytic": no table-residency layer exists yet' \
-  table_interactions_ok 'MCNuX transport step 2:' 'MCNuX episode driver:'
-gate_case 'MCNuX::opacity_source' \
-  table_relabeled_abort 'MCNuX::trapped_scheme = "relabeled" requires MCNuX::opacity_source = "analytic": no table-residency layer exists yet' \
+  table_relabeled_abort 'MCNuX::trapped_scheme = "relabeled" requires MCNuX::opacity_source = "analytic": the relabeling must act on emission and event sampling together' \
   table_relabeled_ok 'MCNuX transport step 2:'
 
 # Fixture collision: the synthetic seeder's hard-coded packet ids against the
@@ -217,13 +295,43 @@ if [ -r "$tables/wl-EOS-SFHo-15-25-50.h5" ] &&
   else
     rc=1
   fi
+
+  # [MCNX-GPU-10] interactions with the table source. A non-finite coefficient
+  # aborts the run (fold_episode_audit).
+  smoke=table_interactions_ok
+  rm -rf "${outdir:?}/$smoke"
+  if check_run "$smoke" 'MCNuX transport step 4:' 'MCNuX episode driver:'; then
+    for table in EOS EmAb Iso; do
+      check_once "$smoke" "MCNuX loaded $table table:" || rc=1
+    done
+    check_once "$smoke" 'MCNuX uploaded baseline tables:' || rc=1
+    check_absorbed_species "$smoke" || rc=1
+    check_clamps "$smoke" 'E 0, rho 0, T 0, Ye 0' || rc=1
+    check_repeatable "$smoke" || rc=1
+  else
+    rc=1
+  fi
+
+  # [MCNX-GPU-11] every episode evaluates the tables once, here far above the
+  # energy axis, so a lost count or a missing fold breaks the equality.
+  clamped=table_interactions_clamp_ok
+  if check_run "$clamped" 'MCNuX transport step 4:'; then
+    episodes=$(episode_total "$clamped" 'episodes')
+    if [ "$episodes" -lt 1 ]; then
+      echo "✗ $clamped: no episodes in its log"
+      rc=1
+    fi
+    check_clamps "$clamped" "E $episodes, rho 0, T 0, Ye 0" || rc=1
+  else
+    rc=1
+  fi
 else
-  skipped="; valid and malformed table loads and residency parity skipped (no tables)"
-  echo "- table_load_emab_abort, table_load_iso_abort, table_load_ok: skipped (no tables in $tables)"
+  skipped="; valid and malformed table loads, residency parity and table interactions skipped (no tables)"
+  echo "- table_load_emab_abort, table_load_iso_abort, table_load_ok, table_interactions_ok, table_interactions_clamp_ok: skipped (no tables in $tables)"
 fi
 
 if [ "$rc" -eq 0 ]; then
-  echo "✓ gate paramcheck (MCNX-CTX-06, MCNX-GPU-10, fixture collision, MCNX-GPU-08, MCNX-GPU-09$skipped)"
+  echo "✓ gate paramcheck (MCNX-CTX-06, MCNX-GPU-10, fixture collision, MCNX-GPU-08, MCNX-GPU-09, MCNX-GPU-11$skipped)"
 else
   echo "✗ gate paramcheck failed — logs: $outdir/<parfile name>.log" >&2
 fi

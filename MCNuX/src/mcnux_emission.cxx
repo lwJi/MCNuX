@@ -87,8 +87,9 @@ namespace {
 // no spec pins one for it — this array is the pinned ANALYTIC FIXTURE grid
 // (the nodes-as-edges convention of mcnux_emission.hxx): linear-MeV nodes
 // {5, 15, 25} -> 2 bins with centers 10 (= the default E_p) and 20 MeV.
-// When table residency lands, the table path supersedes this per-table
-// (log10 -> linear conversion of emab_LogEs — deliberately NOT done here);
+// A table source for emission will supersede this with the energy grid of the
+// resident tables (log10 -> linear conversion of emab_LogEs — deliberately NOT
+// done here);
 // MCNuX_ParamCheck forbids enable_emission with opacity_source = "table"
 // until then.
 constexpr int emission_num_nodes = 3;
@@ -155,8 +156,8 @@ extern "C" void MCNuX_Emission(CCTK_ARGUMENTS) {
   // every count-pass expression byte-for-byte the baseline.
   const TrpParams trp = trp_params_from_parameters();
   // The production-correct dispatch shape: the table slot is a
-  // RangedTableCoefficients (never the bare assembly). No table-residency
-  // layer exists yet, so its views are default (null) — safe because
+  // RangedTableCoefficients (never the bare assembly). This loop does not
+  // use the resident tables yet, so its views are default (null) — safe because
   // MCNuX_ParamCheck forbids enable_emission with opacity_source = "table",
   // and the Analytic branch of evaluate_coefficients never invokes the slot.
   const RangedTableCoefficients table_eval{};

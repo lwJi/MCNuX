@@ -43,6 +43,7 @@
 #include <AMReX_GpuQualifiers.H>
 #include <AMReX_Particle.H>
 
+#include <cmath>
 #include <cstdint>
 #include <limits>
 #include <type_traits>
@@ -58,14 +59,17 @@ inline constexpr int max_episodes_per_step = 10000;
 // Slots of the episode-audit device buffer: 0..4 net dPt, dPx, dPy, dPz, dL;
 // 5..9 gross |dPt|..|dL| (scattering AND absorption channels); 10 scattering
 // events; 11 episodes; 12 max episodes of any one packet; 13 absorption
-// events.
-inline constexpr int episode_audit_num_slots = 14;
+// events; 14 table evaluations with a non-finite coefficient (must stay zero:
+// a NaN opacity never wins the event competition, so it would silently make
+// the medium transparent).
+inline constexpr int episode_audit_num_slots = 15;
 
 // Host-side fold of one pass's episode-audit buffer (defined in
 // mcnux_interactions.cxx, the accumulators' owner): ACCUMULATES into
 // interaction_step_audit() — which only MCNuX_EpisodeDriver resets — and into
 // the run-cumulative absorption count, and prints the pass's event-count log
-// line under the caller's label. Call after the kernels are synchronized.
+// line under the caller's label. Aborts if slot 14 is nonzero. Call after the
+// kernels are synchronized.
 void fold_episode_audit(const amrex::Gpu::DeviceVector<double> &audit_dev,
                         const char *who);
 
@@ -245,6 +249,10 @@ struct EpisodeAdvance {
       // cm^-1 -> code via the pinned wrapper (never a retyped literal).
       const Coefficients co = evaluate_coefficients(
           src, ap, table_eval, s, fluid_frame_energy_MeV(nu_code), fs.state);
+      if (src == CoefficientSource::Table &&
+          (!std::isfinite(co.kappa_a) || !std::isfinite(co.kappa_s) ||
+           !std::isfinite(co.eta)))
+        amrex::Gpu::Atomic::AddNoRet(&audit_ptr[14], 1.0);
       const double kappa_s_code = opacity_cgs_to_code(co.kappa_s);
       const double kappa_a_code = opacity_cgs_to_code(co.kappa_a);
 

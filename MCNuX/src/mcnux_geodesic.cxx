@@ -226,8 +226,8 @@ void fill_packet_diag(const MetricGroups &groups, const PacketDiagColumns &cols,
 // Synthetic packet fixture
 // ---------------------------------------------------------------------------
 
-// Two deterministic seed sets, selected by MCNuX::synthetic_packet_fixture
-// (exact binary fractions in both; row index in the diagnostic table =
+// Three deterministic seed sets, selected by MCNuX::synthetic_packet_fixture
+// (exact binary fractions, except the momenta of "table"; row index in the diagnostic table =
 // packet id - 1 = fixture index; function-local constexpr per the
 // mcnux_srcterms.cxx CUDA note on namespace-scope struct constants):
 //   * "minkowski" (the `minkowski-freestream` benchmark): eight packets
@@ -244,11 +244,17 @@ void fill_packet_diag(const MetricGroups &groups, const PacketDiagColumns &cols,
 //     outgoing-radial momenta; over the benchmark's T = 100 M none escapes
 //     the [2, 130]^3 domain (final radii ~100-105 with every coordinate
 //     inside the box, measured at capture).
+//   * "table" (the table-source runs of agent_scripts/gate_paramcheck.sh): the
+//     "minkowski" positions, hence no escape within 0.5 of coordinate time,
+//     but all three species and energies of 10-50 MeV, inside the weaklib
+//     energy axis. The momenta of the other two sets are O(1) in code units,
+//     about 1e60 MeV, which the range policy clamps on every lookup.
 namespace {
 
 struct PacketFixture {
   double x, y, z;
   double px, py, pz;
+  int species = 0; // nu_e
 };
 
 } // namespace
@@ -278,10 +284,25 @@ extern "C" void MCNuX_SeedSyntheticPackets(CCTK_ARGUMENTS) {
       {3.0, 4.0, 7.0, 0.25, 0.5, 1.0},
       {5.0, 5.0, 2.5, 1.0, 1.0, 0.5},
   };
+  constexpr double MeV = 1.0 / energy_code_to_MeV; // in code units
+  constexpr int nue = static_cast<int>(Species::NuE);
+  constexpr int nueb = static_cast<int>(Species::NuEBar);
+  constexpr int nux = static_cast<int>(Species::NuX);
+  constexpr PacketFixture fixture_table[nfixture] = {
+      {0.125, 0.0, 0.0, 50.0 * MeV, 0.0, 0.0, nue},
+      {-0.125, 0.0, 0.0, -40.0 * MeV, 0.0, 0.0, nueb},
+      {0.0, 0.125, 0.0, 0.0, 50.0 * MeV, 0.0, nux},
+      {0.0, -0.125, 0.0, 0.0, -15.0 * MeV, 0.0, nue},
+      {0.0, 0.0, 0.125, 0.0, 0.0, 10.0 * MeV, nueb},
+      {0.0, 0.0, -0.125, 0.0, 0.0, -40.0 * MeV, nux},
+      {0.25, -0.25, 0.125, 12.0 * MeV, -16.0 * MeV, 0.0, nue},
+      {-0.0625, 0.1875, -0.25, 0.0, 12.0 * MeV, 9.0 * MeV, nux},
+  };
   const PacketFixture *const fixture =
       CCTK_EQUALS(synthetic_packet_fixture, "schwarzschild")
           ? fixture_schwarzschild
-          : fixture_minkowski;
+      : CCTK_EQUALS(synthetic_packet_fixture, "table") ? fixture_table
+                                                       : fixture_minkowski;
 
   const int nrows = packet_diag_size();
   if (nrows != nfixture)
@@ -314,7 +335,7 @@ extern "C" void MCNuX_SeedSyntheticPackets(CCTK_ARGUMENTS) {
       hd.rdata(PIdx::py)[i] = f.py;
       hd.rdata(PIdx::pz)[i] = f.pz;
       hd.rdata(PIdx::w)[i] = 1.0;
-      hd.idata(IntIdx::species)[i] = 0;
+      hd.idata(IntIdx::species)[i] = f.species;
       hd.idata(IntIdx::event_counter)[i] = 0;
       hd.m_idcpu[i] = amrex::SetParticleIDandCPU(i + 1, 0);
     }

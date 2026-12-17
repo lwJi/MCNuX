@@ -60,7 +60,7 @@
 //   * NO NES/Pair/Brem assembly (structured open question,
 //     opacity-eos-evaluation.md:340-349): the baseline is EmAb + Iso only,
 //     and tabulated nu_x emission is identically zero.
-//   * NO table residency/loading layer: the view bundle below is a dumb,
+//   * NO ownership, loading or upload: the view bundle below is a dumb,
 //     trivially-copyable aggregate of pointers and extents, filled by the
 //     caller (mcnux_table_residency.hxx for the run's tables, the selftest
 //     fixtures for theirs).

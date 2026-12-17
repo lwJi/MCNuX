@@ -1,13 +1,15 @@
-# Non-harness gate parfile: valid control twin of table_interactions_abort.par.
+# Non-harness gate parfile: smoke run of the episode driver with the weaklib
+# table source ([MCNX-GPU-10], [MCNX-INT-05]).
 #
-# This run is expected to pass CCTK_PARAMCHECK and take two transport steps.
-# It is driven by agent_scripts/gate_paramcheck.sh.
-#
-# This file and table_interactions_abort.par must stay identical except for the single
-# MCNuX::opacity_source line at the bottom.
+# Eight packets of all three species, 10-50 MeV, in a fluid inside the table
+# axes: the run must load and upload the tables once, absorb at least one
+# packet but never a nu_x, and clamp nothing. It is driven twice by
+# agent_scripts/gate_paramcheck.sh, which also compares the output of the two
+# runs. It needs the production tables and about 2 GB of memory. It is not a
+# regression test because CI has no tables.
 
 # ODESolvers and TestMCNuX supply the initial data (metric, fluid) that the
-# valid twin reads.
+# episode driver reads.
 ActiveThorns = "
     CarpetX
     IOUtil
@@ -20,19 +22,21 @@ ActiveThorns = "
 
 Cactus::presync_mode = "mixed-error"
 
-# Two steps, so the valid twin demonstrably evolves.
-Cactus::cctk_itlast = 2
+# Four steps of dt = 0.125: no packet can leave the domain.
+Cactus::cctk_itlast = 4
 
-# The synthetic fixture gives the episode driver packets to transport.
+# The consumer under test. test_table_load stays off: enable_interactions must
+# trigger the load on its own.
+MCNuX::opacity_source = "table"
 MCNuX::enable_interactions = yes
-MCNuX::test_synthetic_packets = yes
 MCNuX::enable_emission = no
 MCNuX::trapped_scheme = "explicit"
+MCNuX::rng_seed = 1296518744
+MCNuX::test_clamp_diag = yes
+MCNuX::test_synthetic_packets = yes
+MCNuX::synthetic_packet_fixture = "table"
 
-# Pure nu_e absorption, as in MCNuX/test/absorb-smoke.par.
-MCNuX::kappa_a0[0] = 2.0e-5
-
-# Flat background and a uniform at-rest fluid.
+# Flat background and a uniform at-rest fluid, inside the table axes.
 ADMBaseX::initial_data = "Cartesian Minkowski"
 ADMBaseX::initial_lapse = "one"
 ADMBaseX::initial_shift = "zero"
@@ -45,9 +49,21 @@ CarpetX::ncells_x = 8
 CarpetX::ncells_y = 8
 CarpetX::ncells_z = 8
 
-# The log is the only observable: no file output.
 IO::parfile_write = no
 CarpetX::out_metadata = no
 CarpetX::out_performance = no
 
-MCNuX::opacity_source = "analytic"
+# Compared between the two runs. The path is relative to $CACTUSX, where the
+# gate starts the executable.
+IO::out_dir = "GATE/mcnux/table_interactions_ok"
+IO::out_every = 1
+IO::out_fileinfo = "axis labels"
+CarpetX::out_tsv_vars = "
+    MCNuX::mcnux_packet_diag
+    MCNuX::rad_force
+    MCNuX::lepton_source
+"
+
+MCNuX::eos_table_path = $ENV{HOME} + "/Datas/wl_tables/use_for_production/wl-EOS-SFHo-15-25-50.h5"
+MCNuX::emab_table_path = $ENV{HOME} + "/Datas/wl_tables/use_for_production/wl-Op-SFHo-15-25-50-E40-EmAb.h5"
+MCNuX::iso_table_path = $ENV{HOME} + "/Datas/wl_tables/use_for_production/wl-Op-SFHo-15-25-50-E40-Iso.h5"

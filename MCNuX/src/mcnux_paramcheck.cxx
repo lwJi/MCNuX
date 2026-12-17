@@ -34,36 +34,27 @@ extern "C" void MCNuX_ParamCheck(CCTK_ARGUMENTS) {
 
   // Emission-loop guards ([MCNX-CTX-06] pattern: abort at PARAMCHECK, before
   // any evolution, in exactly the configurations the loop cannot yet serve).
+  // The table source is relaxed one consumer at a time ([MCNX-GPU-10]): the
+  // episode driver evaluates the resident tables, the emission loop does not
+  // yet.
   if (enable_emission && CCTK_EQUALS(opacity_source, "table"))
     CCTK_VERROR(
         "MCNuX::enable_emission = yes requires MCNuX::opacity_source = "
-        "\"analytic\": no table-residency layer exists yet, so the emission "
-        "loop's RangedTableCoefficients slot has no live table views to "
-        "evaluate ([MCNX-OPA-04]). Use the analytic coefficient source, or "
-        "disable emission.");
-  // Episode-driver guard (same no-table-residency reason as the emission
-  // guard above; enable_interactions WITH test_synthetic_packets is allowed
-  // — the fixture is the test population of `interactions-fixedseed`).
-  if (enable_interactions && CCTK_EQUALS(opacity_source, "table"))
-    CCTK_VERROR(
-        "MCNuX::enable_interactions = yes requires MCNuX::opacity_source = "
-        "\"analytic\": no table-residency layer exists yet, so the episode "
-        "driver's RangedTableCoefficients slot has no live table views to "
-        "evaluate ([MCNX-OPA-04]). Use the analytic coefficient source, or "
-        "disable interactions.");
+        "\"analytic\": the emission loop does not evaluate the resident "
+        "weaklib tables yet ([MCNX-GPU-10]). Use the analytic coefficient "
+        "source, or disable emission.");
   // Trapped-regime guard (specs/trapped-regime-treatment.md [MCNX-TRP-02]):
-  // the relabeled scheme's alpha selection reads the unprimed kappa_a off
-  // the coefficient interface, and no table-residency layer exists — the
-  // same no-live-table-views reason as the emission/interactions guards
-  // above.
+  // the relabeling must act on emission and event sampling together, and the
+  // emission loop has no table source yet (the guard above).
   if (CCTK_EQUALS(trapped_scheme, "relabeled") &&
       CCTK_EQUALS(opacity_source, "table"))
     CCTK_VERROR(
         "MCNuX::trapped_scheme = \"relabeled\" requires "
-        "MCNuX::opacity_source = \"analytic\": no table-residency layer "
-        "exists yet, so the relabeling's alpha selection has no live table "
-        "views from which to read the unprimed kappa_a ([MCNX-OPA-04]). Use "
-        "the analytic coefficient source, or keep the explicit scheme.");
+        "MCNuX::opacity_source = \"analytic\": the relabeling must act on "
+        "emission and event sampling together ([MCNX-TRP-02]), and the "
+        "emission loop does not evaluate the resident weaklib tables yet "
+        "([MCNX-GPU-10]). Use the analytic coefficient source, or keep the "
+        "explicit scheme.");
   // Ledger-closure auditability guard ([MCNX-HYD-05]): the synthetic-deposit
   // fixture normalizes with synthfix::dV * synthfix::dt = 0.5 while the real
   // emission contributor normalizes with the grid's cell volume times the
@@ -127,6 +118,13 @@ extern "C" void MCNuX_ParamCheck(CCTK_ARGUMENTS) {
         "specs/verification-suite-design.md:265); without the driver no "
         "packet is ever absorbed or escapes. Enable interactions, or turn "
         "the beam benchmark off.");
+  if (test_stats_beam && CCTK_EQUALS(opacity_source, "table"))
+    CCTK_VERROR(
+        "MCNuX::test_stats_beam = yes requires MCNuX::opacity_source = "
+        "\"analytic\": the expected transmission is computed from the "
+        "analytic opacity MCNuX::kappa_a0[0], not from the weaklib tables "
+        "([MCNX-VER-07]). Use the analytic coefficient source, or turn the "
+        "beam benchmark off.");
   if (test_stats_beam && enable_emission)
     CCTK_VERROR(
         "MCNuX::test_stats_beam = yes is incompatible with "
@@ -159,6 +157,13 @@ extern "C" void MCNuX_ParamCheck(CCTK_ARGUMENTS) {
         "specs/verification-suite-design.md:266); without the driver no "
         "packet ever scatters. Enable interactions, or turn the scatterbox "
         "benchmark off.");
+  if (test_stats_scatterbox && CCTK_EQUALS(opacity_source, "table"))
+    CCTK_VERROR(
+        "MCNuX::test_stats_scatterbox = yes requires MCNuX::opacity_source = "
+        "\"analytic\": the expected event counts are computed from the "
+        "analytic opacity MCNuX::kappa_s0[0], not from the weaklib tables "
+        "([MCNX-VER-07]). Use the analytic coefficient source, or turn the "
+        "scatterbox benchmark off.");
   if (test_stats_scatterbox && enable_emission)
     CCTK_VERROR(
         "MCNuX::test_stats_scatterbox = yes is incompatible with "
