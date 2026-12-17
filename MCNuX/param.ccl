@@ -73,7 +73,9 @@ BOOLEAN test_synthetic_packets "Seed the deterministic synthetic packet fixture 
 # `schwarzschild-pt` drift/convergence legs (isotropic r in [6, 10] M,
 # dominant outgoing-radial momenta); "table" is the set of the table-source
 # runs of agent_scripts/gate_paramcheck.sh (the "minkowski" positions, all
-# three species, 10-50 MeV, inside the weaklib energy axis). Ignored unless
+# three species, 10-50 MeV, inside the weaklib energy axis); "outer faces" is
+# the set of the `escape-episodes` benchmark (packets next to and bitwise on
+# the faces of the [-1, 1]^3 domain, all three species). Ignored unless
 # test_synthetic_packets = yes. STEERABLE=NEVER: the seed set is written once
 # at initial time and golden data depends on it.
 
@@ -82,6 +84,7 @@ KEYWORD synthetic_packet_fixture "Deterministic seed set of the synthetic packet
   "minkowski"     :: "eight flat-spacetime packets inside |x^i| <= 0.25 (`minkowski-freestream`)"
   "schwarzschild" :: "eight outgoing packets at isotropic r in [6, 10] M (`schwarzschild-pt` legs)"
   "table"         :: "eight 10-50 MeV packets of all three species inside |x^i| <= 0.25 (table-source gate runs)"
+  "outer faces"   :: "eight packets next to and on the faces of [-1, 1]^3 (`escape-episodes`)"
 } "minkowski"
 
 # Fluid-gather diagnostic switch of specs/neutrino-matter-interactions.md

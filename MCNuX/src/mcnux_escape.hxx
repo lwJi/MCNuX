@@ -54,6 +54,13 @@
 // outsideRoundoffDomain is host-only and cannot be used in kernels, hence
 // the explicit device-safe form here.
 //
+// The episode loop applies the predicate twice: to the position after each
+// segment, and to the center of the episode cell before each episode. The
+// second catches a packet bitwise ON the lower domain face and moving out,
+// which the position test calls inside. One that lands there exactly as its
+// step ends therefore stays resident and is tallied at the start of the next
+// step, before any event.
+//
 // Known deferred limitation (recorded per the task decision): the run
 // accumulator is CUMULATIVE across the run (per-step +=, never reset,
 // unlike the recompute-fresh diag precedents), but mcnux_escape_diag is

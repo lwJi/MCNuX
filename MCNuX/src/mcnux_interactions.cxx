@@ -31,6 +31,10 @@
 //     geodesic_step, which re-gathers per stage as [MCNX-GEO-03] requires).
 //   * Ties resolve to scattering (structural inside compete_episode).
 //
+// The episodes of a packet end where it leaves the outer domain
+// ([MCNX-GPU-05]): it is tallied as an escape there and takes part in no
+// event, and makes no deposit, in the ghost cells behind the face.
+//
 // Absorption ([MCNX-INT-03]): an Absorb outcome deposits the packet's FULL
 // content (absorption_delta — no weight decay, the packet dies whole) and
 // removes the packet: make_invalid clears the idcpu validity bit and the

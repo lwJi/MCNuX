@@ -50,10 +50,10 @@
 
 namespace MCNuX {
 
-// Defensive per-packet episode cap. Unreachable safety net: dt_rem strictly
-// decreases across episodes except on a dt = 0 CellExit (a packet bitwise ON
-// a cell face moving toward it — measure-zero off contrived fixtures), and
-// the cap turns even that into a plain break instead of a device-side hang.
+// Defensive per-packet episode cap. Unreachable safety net: exact landings on
+// a cell face are routine, but the entry adjustment of the episode loop gives
+// them a strictly positive exit time, so dt_rem decreases in every episode.
+// The cap turns any stall into a plain break instead of a device-side hang.
 inline constexpr int max_episodes_per_step = 10000;
 
 // Slots of the episode-audit device buffer: 0..4 net dPt, dPx, dPy, dPz, dL;
@@ -179,6 +179,9 @@ struct EpisodeAdvance {
     // packet's p^t is evaluated on a metric gather that never leaves
     // the domain.
     double x_last_inside[3] = {x[0], x[1], x[2]};
+    // Set when the episode cell lies outside the domain although x does not
+    // (see the domain-exit test in the loop).
+    bool left_domain = false;
     // Loop-local per-packet scattering-event counter of the
     // stats-scatterbox benchmark (a plain register, no per-packet storage
     // and no new counter surface; integer-only on the default path).
@@ -190,13 +193,7 @@ struct EpisodeAdvance {
         x_last_inside[1] = x[1];
         x_last_inside[2] = x[2];
       }
-      // (1) [MCNX-INT-06]: e increments by 1 at EVERY episode start
-      // (step start, post-scatter, cell crossing; creation left e = 0,
-      // so the first episode uses e = 1).
-      const std::uint32_t e =
-          static_cast<std::uint32_t>(++ptd.idata(IntIdx::event_counter)[ip]);
-
-      // (2) Freeze the episode kinematics at the current position:
+      // (1) Freeze the episode kinematics at the current position:
       // metric snapshot, null-closure p^t, coordinate velocity,
       // containing cell, fluid state, Valencia u^mu, fluid-frame energy
       // nu (all held fixed below). The geodesic RHS supplies the FROZEN
@@ -238,6 +235,31 @@ struct EpisodeAdvance {
         }
         face_hi[d] = face_lo[d] + fgather.dx[d];
       }
+
+      // Domain exit ([MCNX-GPU-05]) of a packet that outside_domain(x) still
+      // calls inside: its episode cell is a ghost cell. Two ways to get here:
+      // x bitwise on prob_lo and moving out (routine: the exit overshoot
+      // rounds away there, and a step can end on the face), and x one ulp
+      // below prob_hi, where containing_cell rounds up (unless moving toward
+      // -d; a packet with zero velocity along d also counts as escaped).
+      // Tested on the cell center, half a cell away from any roundoff, and
+      // against the DOMAIN, never the box: a ghost cell of a neighbouring box
+      // is not an exit.
+      const double cell_mid[3] = {fgather.cell_center(ic[0], 0),
+                                  fgather.cell_center(ic[1], 1),
+                                  fgather.cell_center(ic[2], 2)};
+      if (outside_domain(cell_mid, mgather.prob_lo, mgather.prob_hi)) {
+        left_domain = true;
+        break;
+      }
+
+      // (2) [MCNX-INT-06]: e increments by 1 at EVERY episode start
+      // (step start, post-scatter, cell crossing; creation left e = 0,
+      // so the first episode uses e = 1). Placed after the domain-exit test:
+      // a packet that has left starts no episode and consumes no draw.
+      const std::uint32_t e =
+          static_cast<std::uint32_t>(++ptd.idata(IntIdx::event_counter)[ip]);
+
       const FluidSample fs = fgather.at_cell(ic);
       double u4[4];
       valencia_four_velocity(ms.alpha, ms.beta, ms.g, fs.vel, u4);
@@ -308,6 +330,13 @@ struct EpisodeAdvance {
       geodesic_step(mgather, x, p, out.dt_event);
       dt_rem -= out.dt_event;
       amrex::Gpu::Atomic::AddNoRet(&audit_ptr[11], 1.0); // episode count
+
+      // Domain exit ([MCNX-GPU-05]): a packet that has left takes part in no
+      // further event. This precedes the event branches because the inflated
+      // exit time lets an event win the competition with x already across the
+      // face; [MCNX-INT-02] fires an event only before the exit.
+      if (outside_domain(x, mgather.prob_lo, mgather.prob_hi))
+        break;
 
       // (7) Branch on the outcome.
       if (out.kind == EpisodeEnd::StepEnd)
@@ -402,11 +431,11 @@ struct EpisodeAdvance {
     }
 
     // Escape check ([MCNX-GPU-05]), with the last-in-domain metric anchor for
-    // p^t. Skipped for packets the Absorb branch already invalidated (their
-    // validity bit is clear); the caller's Redistribute() compacts both
-    // removal routes alike.
+    // p^t: the only tally site, for both domain exits of the loop. Skipped for
+    // packets the Absorb branch already invalidated (their validity bit is
+    // clear); the caller's Redistribute() compacts both removal routes alike.
     if ((ptd.m_idcpu[ip] >> 63) != 0 &&
-        outside_domain(x, mgather.prob_lo, mgather.prob_hi))
+        (left_domain || outside_domain(x, mgather.prob_lo, mgather.prob_hi)))
       tally_and_remove_escape(ptd, ip, mgather, x_last_inside, p, esc_ptr);
 
     ptd.rdata(PIdx::x)[ip] = x[0];
