@@ -1,0 +1,56 @@
+# Non-harness gate parfile: table opacity source with the episode driver, REJECTED.
+#
+# Startup guard of specs/particle-container-and-gpu.md [MCNX-GPU-10]. This run
+# is *expected to abort* at CCTK_PARAMCHECK with MCNuX's error, so it
+# deliberately does not live under MCNuX/test/ (the Cactus regression harness
+# would score a deliberate abort as a failure). It is driven by
+# agent_scripts/gate_paramcheck.sh.
+#
+# This file and table_interactions_ok.par must stay identical except for the single
+# MCNuX::opacity_source line at the bottom.
+
+# ODESolvers and TestMCNuX supply the initial data (metric, fluid) that the
+# valid twin reads.
+ActiveThorns = "
+    CarpetX
+    IOUtil
+    ODESolvers
+    ADMBaseX
+    HydroBaseX
+    MCNuX
+    TestMCNuX
+"
+
+Cactus::presync_mode = "mixed-error"
+
+# Two steps, so the valid twin demonstrably evolves.
+Cactus::cctk_itlast = 2
+
+# The synthetic fixture gives the episode driver packets to transport.
+MCNuX::enable_interactions = yes
+MCNuX::test_synthetic_packets = yes
+MCNuX::enable_emission = no
+MCNuX::trapped_scheme = "explicit"
+
+# Pure nu_e absorption, as in MCNuX/test/absorb-smoke.par.
+MCNuX::kappa_a0[0] = 2.0e-5
+
+# Flat background and a uniform at-rest fluid.
+ADMBaseX::initial_data = "Cartesian Minkowski"
+ADMBaseX::initial_lapse = "one"
+ADMBaseX::initial_shift = "zero"
+HydroBaseX::initial_hydro = "equilibration box"
+TestMCNuX::rho0 = 1.0e12
+TestMCNuX::T0 = 5.0
+TestMCNuX::Ye0 = 0.25
+
+CarpetX::ncells_x = 8
+CarpetX::ncells_y = 8
+CarpetX::ncells_z = 8
+
+# The log is the only observable: no file output.
+IO::parfile_write = no
+CarpetX::out_metadata = no
+CarpetX::out_performance = no
+
+MCNuX::opacity_source = "table"
