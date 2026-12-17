@@ -617,6 +617,11 @@ extern "C" void MCNuX_Emission(CCTK_ARGUMENTS) {
     }
   }
 
+  // Deposits the remainder pass made past a box face go to the cells that own
+  // them ([MCNX-HYD-02]); after all boxes, since any box can deposit into a
+  // neighbour's region.
+  source_writes.fold_ghosts();
+
   // Re-establish ownership after the remainder pass's motion and compact the
   // packets it removed (the push precedent). Escapes were tallied and
   // invalidated inside the pass ([MCNX-GPU-05]), so none is silently dropped

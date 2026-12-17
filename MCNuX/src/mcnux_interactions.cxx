@@ -241,7 +241,9 @@ extern "C" void MCNuX_EpisodeDriver(CCTK_ARGUMENTS) {
       advance(ptd, ip, dt_step);
     });
   });
-  amrex::Gpu::streamSynchronize();
+  // Deposits made past a box face go to the cells that own them
+  // ([MCNX-HYD-02]).
+  source_writes.fold_ghosts();
 
   // Re-establish ownership after the step's motion (the push precedent).
   for (int patch = 0; patch < num_packet_patches(); ++patch)

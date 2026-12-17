@@ -226,7 +226,7 @@ void fill_packet_diag(const MetricGroups &groups, const PacketDiagColumns &cols,
 // Synthetic packet fixture
 // ---------------------------------------------------------------------------
 
-// Four deterministic seed sets, selected by MCNuX::synthetic_packet_fixture
+// Five deterministic seed sets, selected by MCNuX::synthetic_packet_fixture
 // (exact binary fractions, except the momenta of "table"; row index in the diagnostic table =
 // packet id - 1 = fixture index; function-local constexpr per the
 // mcnux_srcterms.cxx CUDA note on namespace-scope struct constants):
@@ -256,6 +256,13 @@ void fill_packet_diag(const MetricGroups &groups, const PacketDiagColumns &cols,
 //     x is below roundoff, so x alone never shows that it left), row 5 on it
 //     moving in; row 6 lands on it exactly when the first step (dt = 0.125)
 //     ends; row 7 stays in the interior and scatters.
+//   * "box face" (the `ghost-fold-driver-*` benchmarks): packets a distance
+//     2^-12 from, or bitwise on, the plane x = 0, at cell centers along y and
+//     z, all but the last crossing it into a cell where they interact. With
+//     the domain split into two boxes at x = 0 that cell is a ghost cell of
+//     the box holding the packet. Rows 0-4 are nu_e (absorbed), rows 5-6
+//     nu_e_bar (scattered), row 7 nu_x (crosses without an event). The
+//     momenta differ, so lost deposits cannot cancel in any channel.
 namespace {
 
 struct PacketFixture {
@@ -305,7 +312,7 @@ extern "C" void MCNuX_SeedSyntheticPackets(CCTK_ARGUMENTS) {
       {0.25, -0.25, 0.125, 12.0 * MeV, -16.0 * MeV, 0.0, nue},
       {-0.0625, 0.1875, -0.25, 0.0, 12.0 * MeV, 9.0 * MeV, nux},
   };
-  constexpr double gap = 1.0 / 4096.0; // distance from the outer face
+  constexpr double gap = 1.0 / 4096.0; // distance from the outer or box face
   // 2^-60: an outward momentum too small for one step to change x = -1.
   constexpr double grazing = 1.0 / double(1LL << 60);
   constexpr PacketFixture fixture_outer_faces[nfixture] = {
@@ -318,13 +325,24 @@ extern "C" void MCNuX_SeedSyntheticPackets(CCTK_ARGUMENTS) {
       {-0.875, -0.125, -0.125, -1.0, 0.0, 0.0, nux},
       {0.125, 0.125, 0.125, 0.5, -0.25, 0.125, nueb},
   };
+  constexpr PacketFixture fixture_box_face[nfixture] = {
+      {-gap, 0.125, 0.125, 1.0, 0.0, 0.0, nue},
+      {gap, 0.125, 0.125, -2.0, 0.0, 0.0, nue},
+      {0.0, 0.125, 0.125, -0.5, 0.0, 0.0, nue},
+      {-gap, 0.125, 0.125, 1.5, 0.5, -0.25, nue},
+      {gap, 0.125, 0.125, -0.75, 0.25, 0.5, nue},
+      {-gap, 0.125, 0.125, 3.0, 0.0, 0.0, nueb},
+      {gap, 0.125, 0.125, -1.25, 0.0, 0.0, nueb},
+      {-gap, 0.125, 0.125, 0.625, 0.0, 0.0, nux},
+  };
   const PacketFixture *const fixture =
       CCTK_EQUALS(synthetic_packet_fixture, "schwarzschild")
           ? fixture_schwarzschild
       : CCTK_EQUALS(synthetic_packet_fixture, "table") ? fixture_table
       : CCTK_EQUALS(synthetic_packet_fixture, "outer faces")
           ? fixture_outer_faces
-          : fixture_minkowski;
+      : CCTK_EQUALS(synthetic_packet_fixture, "box face") ? fixture_box_face
+                                                          : fixture_minkowski;
 
   const int nrows = packet_diag_size();
   if (nrows != nfixture)

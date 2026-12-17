@@ -1,0 +1,114 @@
+# ghost-fold-driver-twobox — deposits of the episode driver across a box face
+# ([MCNX-HYD-02], [MCNX-HYD-05] of specs/hydro-coupling-source-terms.md). A
+# packet stays in its box's tile until the end of the walk, so an event after a
+# face crossing deposits into a ghost cell of that box; the deposit must reach
+# the cell that owns it.
+#
+# Setup: flat Minkowski, uniform at-rest fluid, and the eight packets of the
+# "box face" fixture (mcnux_geodesic.cxx), weight 1, on or 2^-12 from x = 0.
+# nu_e only absorbs, nu_e_bar only scatters, at 4.0e-4 cm^-1, i.e. ~7 mean free
+# paths per step; nu_x is transparent. A packet that starts 2^-12 from the face
+# has a ~1.4% chance of an event before it. If a change of the draw map makes
+# one fire there, change that distance, not the seed.
+#
+# The twins ghost-fold-driver-{onebox,twobox} differ ONLY in CarpetX::max_grid_size_x:
+# 16 gives one box, 8 gives two boxes that meet at x = 0. Both golden
+# directories hold the ONE-BOX capture, so the two-box test is the comparison
+# between the layouts. When recapturing, copy the one-box output to both. The
+# box layout changes the order in which deposits are summed, so agreement is
+# to the harness tolerance, not bitwise ([MCNX-RNG-08]).
+#
+# The TSVs sample only the three output lines. Deposits in other cells are
+# covered by the ledger closure alone, which sums every valid cell and aborts
+# the run when lg_residual > 1e-13 lg_gross on any of the five channels.
+#
+# ODESolvers must be active: ADMBaseX and HydroBaseX initial data are both
+# scheduled IN ODESolvers_Initial, and the driver reads metric and fluid.
+
+ActiveThorns = "
+    CarpetX
+    IOUtil
+    ODESolvers
+    ADMBaseX
+    HydroBaseX
+    MCNuX
+    TestMCNuX
+"
+
+# Mandatory for any MCNuX run: CarpetX's own CCTK_PARAMCHECK routine rejects
+# every other presync mode.
+Cactus::presync_mode = "mixed-error"
+
+# The subject of this benchmark: the episode driver at a box face.
+MCNuX::enable_interactions = yes
+MCNuX::test_synthetic_packets = yes
+MCNuX::synthetic_packet_fixture = "box face"
+MCNuX::test_ledger_closure = yes
+MCNuX::test_escape_tallies = no
+MCNuX::test_id_contract = yes
+MCNuX::enable_emission = no
+MCNuX::test_emission = no
+MCNuX::test_synthetic_deposit = no
+MCNuX::test_fluid_gather = no
+MCNuX::run_selftests = no
+
+# The pinned primary seed (the rng_seed default, restated for the
+# determinism audit).
+MCNuX::rng_seed = 1296518744
+
+# Analytic coefficient source: nu_e only absorbs, nu_e_bar only scatters, nu_x
+# is transparent. All other opacities keep their 0 default.
+MCNuX::opacity_source = "analytic"
+MCNuX::kappa_a0[0] = 4.0e-4
+MCNuX::kappa_s0[1] = 4.0e-4
+
+# Flat background: the ADMBaseX defaults, restated.
+ADMBaseX::initial_data = "Cartesian Minkowski"
+ADMBaseX::initial_lapse = "one"
+ADMBaseX::initial_shift = "zero"
+
+# Uniform at-rest fluid everywhere (T0 > 0 keeps the analytic Kirchhoff
+# form well-defined even though eta is unused here).
+HydroBaseX::initial_hydro = "equilibration box"
+TestMCNuX::rho0 = 1.0e12
+TestMCNuX::T0 = 5.0
+TestMCNuX::Ye0 = 0.25
+
+# 16 x 8 x 8 cells over [-2, 2] x [-1, 1]^2: dx = 0.25, and the default dtfac
+# gives dt = 0.125, so a packet moves at most half a cell per step and stays
+# within the one ghost cell of its box.
+CarpetX::xmin = -2.0
+CarpetX::xmax = 2.0
+CarpetX::ncells_x = 16
+CarpetX::ncells_y = 8
+CarpetX::ncells_z = 8
+
+# The only line in which the twins differ.
+CarpetX::max_grid_size_x = 8
+
+Cactus::cctk_itlast = 2
+
+IO::out_dir = $parfile
+IO::out_every = 1
+IO::parfile_write = no
+
+# Keep the column-label header but drop IOUtil's creation date, hostname, and
+# absolute parameter-file path (see unit-selftest.par).
+IO::out_fileinfo = "axis labels"
+
+CarpetX::out_metadata = no
+
+# The output lines run through the cells on either side of the face x = 0.
+IO::out_xline_y = 0.125
+IO::out_xline_z = 0.125
+IO::out_yline_x = 0.125
+IO::out_yline_z = 0.125
+IO::out_zline_x = 0.125
+IO::out_zline_y = 0.125
+
+CarpetX::out_tsv_vars = "
+    MCNuX::mcnux_packet_diag
+    MCNuX::rad_force
+    MCNuX::lepton_source
+    MCNuX::mcnux_ledger_diag
+"
