@@ -29,6 +29,10 @@ namespace MCNuX {
 // unrelated ones, and the index datasets are 1-based as in the production file.
 HostBaselineTables synthetic_baseline_tables();
 
+// Overwrite everything the host views point at with NaN. After an upload, a
+// "device" pointer left on host memory then reads garbage on a CPU build too.
+void poison_host_content(HostBaselineTables &tables, HostTableViews &host);
+
 // ---------------------------------------------------------------------------
 // Probes, each for every species. The in-range probes are parity_points().
 // ---------------------------------------------------------------------------

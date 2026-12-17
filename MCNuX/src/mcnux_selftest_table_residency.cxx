@@ -18,46 +18,13 @@
 #include <AMReX_GpuDevice.H>
 #include <AMReX_GpuLaunch.H>
 
-#include <algorithm>
 #include <cmath>
-#include <limits>
 #include <string>
 #include <vector>
 
 namespace MCNuX {
 
 namespace {
-
-void poison(std::vector<double> &values) {
-  std::fill(values.begin(), values.end(),
-            std::numeric_limits<double>::quiet_NaN());
-}
-
-void poison(wli::io::HostOpacityCommon &common) {
-  poison(common.energyGrid.points);
-  for (auto &axis : common.axes)
-    poison(axis.points);
-}
-
-// Everything the host views point at.
-void poison(HostBaselineTables &tables, HostTableViews &host) {
-  poison(tables.emab.common);
-  poison(tables.iso.common);
-  for (auto &values : tables.emab.values)
-    poison(values);
-  for (auto &values : tables.iso.values)
-    poison(values);
-  poison(tables.emab.offset);
-  poison(tables.iso.offset);
-  for (auto &axis : tables.eos.axes)
-    poison(axis.points);
-  for (auto &dv : tables.eos.dv)
-    poison(dv.values);
-  for (auto &axis : host.emab_log10_axes)
-    poison(axis);
-  for (auto &axis : host.iso_log10_axes)
-    poison(axis);
-}
 
 // The device array of `count` elements holds exactly `want`.
 bool holds(const double *device, int count, const std::vector<double> &want) {
@@ -137,8 +104,8 @@ void append_table_residency_rows(Battery &b) {
     function[i] = parity_values(host_table, points.point[i]);
     kernels[i] = direct_kernel_values(tables, points.point[i]);
   }
-  const ResidentBaselineTables resident(host.views);
-  poison(tables, host);
+  const ResidentBaselineTables resident(host);
+  poison_host_content(tables, host);
 
   // Row 184 — table values and additive offsets arrive unchanged.
   b.add_boolean("tblres.values_offsets",

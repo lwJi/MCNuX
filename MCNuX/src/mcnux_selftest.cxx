@@ -402,6 +402,15 @@
 //                                                 transparency floor)
 // 191       clamp.aggregate.slots                 [MCNX-GPU-11] (partial
 //                                                 counts add per axis)
+// 192       tblemis.nodes                         [MCNX-GPU-09] (resident
+//                                                 linear-MeV energy nodes ==
+//                                                 the reader's, bitwise)
+// 193       tblemis.bin_centers                   [MCNX-PKT-03] (in-kernel bin
+//                                                 centers == 0.5 (E[b] +
+//                                                 E[b+1]), bitwise; there
+//                                                 eta(nu_x) = 0 exactly
+//                                                 [MCNX-OPA-05], electron-type
+//                                                 eta > 0, no clamp)
 //
 // Tiers, per specs/README.md and the tolerance discussion in mcnux_units.hxx:
 //   * exact   — pass requires a measured error of identically 0 (KATs, the
@@ -598,6 +607,12 @@ void run_battery(Battery &b) {
   // on the same synthetic tables, none in range or below the transparency
   // floor, and the arithmetic that adds partial counts.
   append_clamp_rows(b);
+
+  // Rows 192..193 — the energy grid of table-mode emission ([MCNX-PKT-03],
+  // [MCNX-GPU-10]) through mcnux_table_residency.hxx and mcnux_emission.hxx:
+  // the resident linear nodes, and the bin centers and emissivities that a
+  // kernel forms from them on the same synthetic tables.
+  append_table_emission_rows(b);
 }
 
 // Size of the MCNuX::mcnux_selftest array as declared in interface.ccl.

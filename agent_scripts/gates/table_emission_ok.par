@@ -1,13 +1,16 @@
-# Non-harness gate parfile: valid control twin of table_emission_abort.par.
+# Non-harness gate parfile: smoke run of the emission loop with the weaklib
+# table source ([MCNX-GPU-10], [MCNX-OPA-04], [MCNX-PKT-03]).
 #
-# This run is expected to pass CCTK_PARAMCHECK and take two transport steps.
-# It is driven by agent_scripts/gate_paramcheck.sh.
-#
-# This file and table_emission_abort.par must stay identical except for the single
-# MCNuX::opacity_source line at the bottom.
+# The run must load and upload the tables once, create a few packets at the bin
+# centers of the table's own energy grid with weight E_p/nu, none of them nu_x,
+# all of them inside the sphere, and clamp nothing. Interactions are on so that
+# the creation-step remainder evaluates the tables too. It is driven twice by
+# agent_scripts/gate_paramcheck.sh, which also compares the output of the two
+# runs. It needs the production tables and about 2 GB of memory. It is not a
+# regression test because CI has no tables.
 
 # ODESolvers and TestMCNuX supply the initial data (metric, fluid) that the
-# valid twin reads.
+# transport step reads.
 ActiveThorns = "
     CarpetX
     IOUtil
@@ -20,36 +23,61 @@ ActiveThorns = "
 
 Cactus::presync_mode = "mixed-error"
 
-# Two steps, so the valid twin demonstrably evolves.
 Cactus::cctk_itlast = 2
 
+# The consumers under test. test_table_load stays off: a consumer must trigger
+# the load on its own.
+MCNuX::opacity_source = "table"
 MCNuX::enable_emission = yes
-MCNuX::enable_interactions = no
-MCNuX::test_synthetic_packets = no
+MCNuX::enable_interactions = yes
 MCNuX::trapped_scheme = "explicit"
+MCNuX::rng_seed = 1296518744
+MCNuX::test_clamp_diag = yes
+MCNuX::test_synthetic_packets = no
+MCNuX::test_emission = yes
 
-# nu_e emission only, tuned as in MCNuX/test/emit-smoke.par.
-MCNuX::kappa_a0[0] = 1.0
-MCNuX::eta_scale[0] = 5.5e-54
-MCNuX::eta_scale[1] = 0.0
-MCNuX::eta_scale[2] = 0.0
+# The diagnostic tables hold 8 packets for the whole run, so E_p sets the count:
+# at 1e49 MeV each step creates about 60 packets, at 4e50 the two steps create 3
+# each, at pairwise different positions and in several energy bins.
+MCNuX::E_p = 4.0e50
 
-# Flat background and a uniform at-rest fluid.
+# Flat background. Fluid at rest: a sphere inside the table axes, holding 32 of
+# the 512 cell centers, in an ambient medium below the lowest tabulated density
+# (about 1660.5 g/cm^3), which must be transparent. The ambient T and Ye are in
+# range, so without that floor the ambient cells would clamp rho only.
 ADMBaseX::initial_data = "Cartesian Minkowski"
 ADMBaseX::initial_lapse = "one"
 ADMBaseX::initial_shift = "zero"
-HydroBaseX::initial_hydro = "equilibration box"
+HydroBaseX::initial_hydro = "uniform sphere"
 TestMCNuX::rho0 = 1.0e12
 TestMCNuX::T0 = 5.0
 TestMCNuX::Ye0 = 0.25
+TestMCNuX::sphere_radius = 0.5
+TestMCNuX::rho_amb = 1.0e3
+TestMCNuX::T_amb = 5.0
+TestMCNuX::Ye_amb = 0.25
 
 CarpetX::ncells_x = 8
 CarpetX::ncells_y = 8
 CarpetX::ncells_z = 8
 
-# The log is the only observable: no file output.
 IO::parfile_write = no
 CarpetX::out_metadata = no
 CarpetX::out_performance = no
 
-MCNuX::opacity_source = "analytic"
+# Compared between the two runs. The path is relative to $CACTUSX, where the
+# gate starts the executable.
+IO::out_dir = "GATE/mcnux/table_emission_ok"
+IO::out_every = 1
+IO::out_fileinfo = "axis labels"
+CarpetX::out_tsv_vars = "
+    MCNuX::mcnux_packet_diag
+    MCNuX::mcnux_emission_diag
+    MCNuX::mcnux_creation_diag
+    MCNuX::rad_force
+    MCNuX::lepton_source
+"
+
+MCNuX::eos_table_path = $ENV{HOME} + "/Datas/wl_tables/use_for_production/wl-EOS-SFHo-15-25-50.h5"
+MCNuX::emab_table_path = $ENV{HOME} + "/Datas/wl_tables/use_for_production/wl-Op-SFHo-15-25-50-E40-EmAb.h5"
+MCNuX::iso_table_path = $ENV{HOME} + "/Datas/wl_tables/use_for_production/wl-Op-SFHo-15-25-50-E40-Iso.h5"

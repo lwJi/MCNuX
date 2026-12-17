@@ -21,7 +21,7 @@ void append_clamp_rows(Battery &b) {
   constexpr int repeats = 100;
   const HostBaselineTables tables = synthetic_baseline_tables();
   const HostTableViews host = host_table_views(tables);
-  const ResidentBaselineTables resident(host.views);
+  const ResidentBaselineTables resident(host);
   const BaselineTableCoefficients base{resident.views()};
 
   // Row 188 — in-range states are evaluated without counting anything.

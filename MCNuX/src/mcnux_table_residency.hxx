@@ -11,12 +11,14 @@
 //   ResidentBaselineTables   copies what those views point at to the device
 //   upload_baseline_tables() does so for the run, exactly once
 //   resident_table_coefficients()  is what runtime consumers capture
+//   resident_energy_nodes()  is the energy grid that emission bins on
 //
 // Storage spaces: table values, offsets, the Ye axes and the EOS axes (g/cm^3
 // and Kelvin) are the reader's bytes. The readers deliver the opacity axes as
 // physical nodes, but the opacity kernels interpolate on log10 nodes
 // ([MCNX-OPA-03]); host_table_views() takes that one log10 per node of E, rho
-// and T, and nothing else is derived.
+// and T, and nothing else is derived. The EmAb energy nodes are resident in
+// linear MeV as well: emission bins on them, and 10^log10(E) is not bitwise E.
 //
 // Free of cctk.h and CarpetX includes. Its compile-time checks are those of
 // the two types it hands out, in mcnux_table_{coeffs,range}.hxx.
@@ -51,6 +53,16 @@ struct HostTableViews {
   std::array<std::vector<double>, 3> emab_log10_axes; // E, rho, T
   std::array<std::vector<double>, 3> iso_log10_axes;  // E, rho, T
   BaselineTableViews views{};
+  // The reader's EmAb energy nodes [MeV], views.emab_nE of them. Kept out of
+  // BaselineTableViews, which only holds what the evaluator reads.
+  const double *emab_Es_MeV = nullptr;
+};
+
+// The EmAb energy grid: strictly increasing nodes [MeV], for energy_bin() of
+// mcnux_emission.hxx.
+struct EnergyNodes {
+  const double *E_MeV;
+  int count;
 };
 
 // Aborts if an array's length differs from the extents it is viewed with.
@@ -59,12 +71,13 @@ HostTableViews host_table_views(const HostBaselineTables &tables);
 // Owner of one device copy of everything a host view bundle points at.
 class ResidentBaselineTables {
 public:
-  explicit ResidentBaselineTables(const BaselineTableViews &host);
+  explicit ResidentBaselineTables(const HostTableViews &host);
   ResidentBaselineTables(const ResidentBaselineTables &) = delete;
   ResidentBaselineTables &operator=(const ResidentBaselineTables &) = delete;
 
   // Device pointers: never dereference them on the host.
   const BaselineTableViews &views() const noexcept { return views_; }
+  EnergyNodes energy_nodes() const noexcept { return energy_nodes_; }
 
   // Number of doubles uploaded.
   std::size_t num_elements() const noexcept { return num_elements_; }
@@ -78,6 +91,7 @@ private:
                     wli::Real const *&data);
 
   BaselineTableViews views_;
+  EnergyNodes energy_nodes_;
   std::size_t num_elements_ = 0;
 
   std::array<wli::ResidentTable<4>, num_tabulated_species> emab_;
@@ -87,11 +101,12 @@ private:
   std::array<amrex::Gpu::DeviceVector<double>, 4> iso_axes_;  // E, rho, T, Ye
   std::array<amrex::Gpu::DeviceVector<double>, 3> eos_axes_;  // rho, T, Ye
   amrex::Gpu::DeviceVector<double> iso_offsets_;
+  amrex::Gpu::DeviceVector<double> emab_Es_MeV_;
 };
 
 // Upload the run's tables. They stay resident until AMReX shuts down; a second
 // call aborts.
-void upload_baseline_tables(const BaselineTableViews &host);
+void upload_baseline_tables(const HostTableViews &host);
 
 // The range-enforced evaluator on the resident tables, to be captured by value
 // in packet kernels. Aborts if nothing is resident, so it never hands out null
@@ -100,6 +115,10 @@ void upload_baseline_tables(const BaselineTableViews &host);
 // done (fold_clamp_counters() of mcnux_clamp.hxx, [MCNX-GPU-11]). nullptr
 // counts nothing. There is no default, so that this is never an oversight.
 RangedTableCoefficients resident_table_coefficients(ClampCounters *counters);
+
+// The resident EmAb energy nodes, bitwise the file's. Device memory: never
+// dereference it on the host. Aborts if nothing is resident.
+EnergyNodes resident_energy_nodes();
 
 // ---------------------------------------------------------------------------
 // Residency parity: shared by the self-test rows (synthetic tables) and by

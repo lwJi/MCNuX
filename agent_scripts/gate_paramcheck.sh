@@ -4,7 +4,7 @@
 #   - specs/carpetx-thorn-integration.md [MCNX-CTX-06] ("Paramcheck guard
 #     (exact)"): CarpetX::use_subcycling = yes;
 #   - specs/particle-container-and-gpu.md [MCNX-GPU-10]: the table coefficient
-#     source combined with emission or the relabeled scheme;
+#     source combined with the relabeled scheme;
 #   - the packet-id collision ([MCNX-GPU-04]) of the synthetic packet seeder
 #     with the emission loop;
 # and the table load of MCNuX_LoadTables:
@@ -15,14 +15,16 @@
 #     to the host evaluation and to the WeakLibInterp kernels.
 # For each guard, the rejected parameter file must abort at CCTK_PARAMCHECK with
 # that guard's own error, and the identical file with one parameter flipped
-# must run. Interactions with the table source are no longer guarded, so they are
-# checked by valid runs only: they consume the resident tables, never absorb a
-# nu_x, report their range clamps and repeat exactly ([MCNX-GPU-10],
-# [MCNX-GPU-11], [MCNX-OPA-05]).
+# must run. Interactions and emission with the table source are no longer
+# guarded, so they are checked by valid runs only: they consume the resident
+# tables, never absorb or emit a nu_x, report their range clamps and repeat
+# exactly ([MCNX-GPU-10], [MCNX-GPU-11], [MCNX-OPA-05]). Emission must also use
+# the table's own energy grid and leave cells below the tabulated densities
+# dark ([MCNX-PKT-03], [MCNX-OPA-06]).
 #
-# The table-load and table-interaction cases need the production tables under
-# $HOME/Datas/wl_tables (agent_scripts/sandbox/setup.sh), except for the
-# missing-file abort; without them (CI) the rest is reported as skipped.
+# The table-load, table-interaction and table-emission cases need the production
+# tables under $HOME/Datas/wl_tables (agent_scripts/sandbox/setup.sh), except for
+# the missing-file abort; without them (CI) the rest is reported as skipped.
 #
 # This cannot be a Cactus regression test (specs/verification-suite-design.md:
 # a deliberately-aborting run would be scored as a failure by the harness), so
@@ -166,8 +168,24 @@ gate_case() { # <key> <abort name> <expected message> <ok name> [<evidence>...]
 }
 
 # Reductions of a run's log, all over the whole run.
-episode_lines() { # <name>
-  grep -F 'MCNuX episode driver:' "$outdir/$1.log"
+episode_lines() { # <name>; of the driver and of the creation-step remainder
+  grep -e 'MCNuX episode driver:' -e 'MCNuX episode creation-step remainder:' \
+    "$outdir/$1.log"
+}
+
+emission_lines() { # <name>; one per step, then one per packet (test_emission)
+  grep -e 'MCNuX emission step [0-9]*: created' \
+    -e 'MCNuX emission created packet' "$outdir/$1.log"
+}
+
+# Over all steps: the number of steps, packets created, nu_x among them, and the
+# number of energy bins (0 if it changes between steps).
+emission_totals() { # <name>
+  sed -n 's/.*MCNuX emission step [0-9]*: created \([0-9]*\) packets (nu_e [0-9]*, nu_e_bar [0-9]*, nu_x \([0-9]*\)) on \([0-9]*\) energy bins.*/\1 \2 \3/p' \
+    "$outdir/$1.log" |
+    awk '{ if (NR > 1 && $3 != bins) mixed = 1
+           steps++; packets += $1; nux += $2; bins = $3 }
+         END { print steps + 0, packets + 0, nux + 0, mixed ? 0 : bins + 0 }'
 }
 
 clamp_lines() { # <name>; the initial leg prints a zero line before any step
@@ -218,8 +236,74 @@ check_absorbed_species() { # <name>
   echo "✓ $name: $3 electron-type packets absorbed, no nu_x"
 }
 
-# Run the parfile a second time: its files, episode counts and clamp counts must
-# not change. Keeps the first run as <name>.first{,.log}.
+# The created packets of table_emission_ok, against the energy nodes logged when
+# the tables were read and against the output tables. Numbers are printed with
+# 17 digits, so equality here is equality of the doubles.
+check_created_packets() { # <name>
+  local name="$1" log="$outdir/$1.log" e_p result
+  local creation="$outdir/$name/mcnux-mcnux_creation_diag.it000002.x.tsv"
+  local emission="$outdir/$name/mcnux-mcnux_emission_diag.it000002.x.tsv"
+  if [ ! -r "$creation" ] || [ ! -r "$emission" ]; then
+    echo "✗ $name: missing $creation or $emission"
+    return 1
+  fi
+  e_p=$(settings "$name" | sed -n 's/^MCNuX::E_p *= *//p')
+  set -- $(emission_totals "$name")
+  if [ "$1" -ne 2 ] || [ "$2" -lt 1 ] || [ "$3" -ne 0 ]; then
+    echo "✗ $name: $1 emission steps with $2 packets, $3 of them nu_x (expected 2, at least 1 and 0)"
+    return 1
+  fi
+  if ! result=$(awk -v e_p="$e_p" -v total="$2" -v bins="$4" '
+      function fail(message) { print message; failed = 1; exit 1 }
+      # Center, along one axis, of the cell of [-1, 1] / 8 that contains x.
+      function center(x) { return -1 + 0.25 * (int((x + 1) / 0.25) + 0.5) }
+      FNR == 1 { file++ }
+      file == 1 && /MCNuX EmAb energy node [0-9]+:/ {
+        sub(/.*energy node /, ""); sub(/:/, "")
+        if ($1 + 0 != nodes) fail("energy nodes are not logged in order")
+        E[nodes++] = $2 + 0
+      }
+      file == 1 && /MCNuX emission created packet [0-9]+:/ {
+        sub(/.*created packet /, ""); gsub(/[:,]/, "")
+        # <id> species <s> bin <b> nu <nu> MeV weight <w>
+        packets++; id = $1 + 0; b = $5 + 0; nu = $7 + 0; w[id] = $10 + 0
+        if ($3 + 0 != 0 && $3 + 0 != 1) fail("packet " id " has species " $3)
+        if (b < 0 || b >= bins) fail("packet " id " is in bin " b)
+        if (nu != 0.5 * (E[b] + E[b + 1]))
+          fail("packet " id ": nu is not the center of bin " b)
+        if (w[id] != e_p / nu) fail("packet " id ": weight is not E_p/nu")
+      }
+      file > 1 && /^#/ { next }
+      file == 2 && ($3 + 1) in w { # $4 is the time left in the creation step
+        created++
+        x = center($5); y = center($6); z = center($7)
+        if (x * x + y * y + z * z > 0.25)
+          fail("packet " $3 + 1 " was created outside the sphere")
+      }
+      file == 2 && !(($3 + 1) in w) && $4 + 0 != 0 {
+        fail("packet " $3 + 1 " is in the creation table but not in the log")
+      }
+      file == 3 && $4 + 0 != 0 {
+        live++
+        if ($4 + 0 != $3 + 1 || !(($3 + 1) in w) || $5 + 0 != w[$3 + 1])
+          fail("live packet " $4 + 0 " does not have its logged weight")
+      }
+      END {
+        if (failed) exit 1
+        if (nodes != bins + 1) fail(nodes + 0 " energy nodes, " bins " bins")
+        if (packets != total || created != total)
+          fail(packets + 0 " packets logged and " created + 0 " in the creation table, " total " created")
+        if (live < 1) fail("no live packet to compare weights with")
+        print packets " packets at the centers of " bins " table bins, " live " still live"
+      }' "$log" "$creation" "$emission"); then
+    echo "✗ $name: $result"
+    return 1
+  fi
+  echo "✓ $name: $result"
+}
+
+# Run the parfile a second time: its files and its episode, emission and clamp
+# lines must not change. Keeps the first run as <name>.first{,.log}.
 check_repeatable() { # <name>
   local name="$1" first="$1.first"
   rm -rf "${outdir:?}/$first"
@@ -236,6 +320,7 @@ check_repeatable() { # <name>
   fi
   if ! diff -r "$outdir/$first" "$outdir/$name" > "$outdir/$name.diff" 2>&1 ||
      [ "$(episode_lines "$first")" != "$(episode_lines "$name")" ] ||
+     [ "$(emission_lines "$first")" != "$(emission_lines "$name")" ] ||
      [ "$(clamp_lines "$first")" != "$(clamp_lines "$name")" ]; then
     echo "✗ $name: two runs differ (files: $outdir/$name.diff; logs: $first.log, $name.log)"
     return 1
@@ -248,12 +333,9 @@ gate_case 'CarpetX::use_subcycling' \
   subcycling_yes 'MCNuX requires CarpetX::use_subcycling = no' \
   subcycling_no
 
-# [MCNX-GPU-10] table-mode guards of the combinations that do not meet the
-# relaxation criteria (a)-(d) yet. Once one does, its guard must be relaxed and
-# its case here becomes a table-mode run, as for interactions below.
-gate_case 'MCNuX::opacity_source' \
-  table_emission_abort 'MCNuX::enable_emission = yes requires MCNuX::opacity_source = "analytic": the emission loop does not evaluate the resident weaklib tables yet' \
-  table_emission_ok 'MCNuX transport step 2:' 'MCNuX emission step 1: created'
+# [MCNX-GPU-10] table-mode guard of the combination that does not meet the
+# relaxation criteria (a)-(d) yet. Once it does, its guard must be relaxed and
+# its case here becomes a table-mode run, as for interactions and emission below.
 gate_case 'MCNuX::opacity_source' \
   table_relabeled_abort 'MCNuX::trapped_scheme = "relabeled" requires MCNuX::opacity_source = "analytic": the relabeling must act on emission and event sampling together' \
   table_relabeled_ok 'MCNuX transport step 2:'
@@ -325,13 +407,50 @@ if [ -r "$tables/wl-EOS-SFHo-15-25-50.h5" ] &&
   else
     rc=1
   fi
+
+  # [MCNX-GPU-10] emission with the table source. Zero clamps also prove the
+  # density floor: the ambient cells are below the rho axis and in range on the
+  # others.
+  smoke=table_emission_ok
+  rm -rf "${outdir:?}/$smoke"
+  if check_run "$smoke" 'MCNuX transport step 2:' 'MCNuX emission step 1: created'; then
+    for table in EOS EmAb Iso; do
+      check_once "$smoke" "MCNuX loaded $table table:" || rc=1
+    done
+    check_once "$smoke" 'MCNuX uploaded baseline tables:' || rc=1
+    check_created_packets "$smoke" || rc=1
+    check_clamps "$smoke" 'E 0, rho 0, T 0, Ye 0' || rc=1
+    check_repeatable "$smoke" || rc=1
+  else
+    rc=1
+  fi
+
+  # [MCNX-GPU-11] with Ye above its axis everywhere, the count pass clamps once
+  # per (cell, species, bin) and step, and every episode of the driver and of the
+  # creation-step remainder once.
+  clamped=table_emission_clamp_ok
+  if check_run "$clamped" 'MCNuX transport step 2:'; then
+    read -r steps packets nux bins <<< "$(emission_totals "$clamped")"
+    episodes=$(episode_total "$clamped" 'episodes')
+    if [ "$steps" -ne 2 ] || [ "$packets" -lt 100 ] || [ "$nux" -ne 0 ] ||
+       [ "$bins" -lt 1 ] || [ "$episodes" -lt 1 ]; then
+      echo "✗ $clamped: $steps emission steps, $packets packets, $nux nu_x, $bins bins, $episodes episodes (expected 2, at least 100, 0, at least 1, at least 1)"
+      rc=1
+    else
+      echo "✓ $clamped: $packets packets emitted, no nu_x"
+    fi
+    check_clamps "$clamped" \
+      "E 0, rho 0, T 0, Ye $((512 * 3 * bins * steps + episodes))" || rc=1
+  else
+    rc=1
+  fi
 else
-  skipped="; valid and malformed table loads, residency parity and table interactions skipped (no tables)"
-  echo "- table_load_emab_abort, table_load_iso_abort, table_load_ok, table_interactions_ok, table_interactions_clamp_ok: skipped (no tables in $tables)"
+  skipped="; valid and malformed table loads, residency parity, table interactions and table emission skipped (no tables)"
+  echo "- table_load_emab_abort, table_load_iso_abort, table_load_ok, table_interactions_ok, table_interactions_clamp_ok, table_emission_ok, table_emission_clamp_ok: skipped (no tables in $tables)"
 fi
 
 if [ "$rc" -eq 0 ]; then
-  echo "✓ gate paramcheck (MCNX-CTX-06, MCNX-GPU-10, fixture collision, MCNX-GPU-08, MCNX-GPU-09, MCNX-GPU-11$skipped)"
+  echo "✓ gate paramcheck (MCNX-CTX-06, MCNX-GPU-10, fixture collision, MCNX-GPU-08, MCNX-GPU-09, MCNX-GPU-11, MCNX-PKT-03$skipped)"
 else
   echo "✗ gate paramcheck failed — logs: $outdir/<parfile name>.log" >&2
 fi

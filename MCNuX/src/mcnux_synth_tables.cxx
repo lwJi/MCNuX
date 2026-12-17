@@ -10,9 +10,11 @@
 #include <AMReX_GpuDevice.H>
 #include <AMReX_GpuLaunch.H>
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstddef>
+#include <limits>
 #include <utility>
 #include <vector>
 
@@ -39,6 +41,17 @@ std::array<wli::io::HostAxis, 3> thermo_axes(std::vector<double> rho,
   axes[2].name = "Electron Fraction";
   axes[2].points = std::move(Ye);
   return axes;
+}
+
+void poison(std::vector<double> &values) {
+  std::fill(values.begin(), values.end(),
+            std::numeric_limits<double>::quiet_NaN());
+}
+
+void poison(wli::io::HostOpacityCommon &common) {
+  poison(common.energyGrid.points);
+  for (auto &axis : common.axes)
+    poison(axis.points);
 }
 
 } // namespace
@@ -95,6 +108,25 @@ HostBaselineTables synthetic_baseline_tables() {
   eos.dvIndices.iProtonChemicalPotential = 5;
 
   return tables;
+}
+
+void poison_host_content(HostBaselineTables &tables, HostTableViews &host) {
+  poison(tables.emab.common);
+  poison(tables.iso.common);
+  for (auto &values : tables.emab.values)
+    poison(values);
+  for (auto &values : tables.iso.values)
+    poison(values);
+  poison(tables.emab.offset);
+  poison(tables.iso.offset);
+  for (auto &axis : tables.eos.axes)
+    poison(axis.points);
+  for (auto &dv : tables.eos.dv)
+    poison(dv.values);
+  for (auto &axis : host.emab_log10_axes)
+    poison(axis);
+  for (auto &axis : host.iso_log10_axes)
+    poison(axis);
 }
 
 EvaluationSummary evaluate_probes(const RangedTableCoefficients &table,

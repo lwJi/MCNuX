@@ -32,29 +32,18 @@ extern "C" void MCNuX_ParamCheck(CCTK_ARGUMENTS) {
         "specs/carpetx-thorn-integration.md [MCNX-CTX-06]). Set "
         "CarpetX::use_subcycling = no, or deactivate the MCNuX thorn.");
 
-  // Emission-loop guards ([MCNX-CTX-06] pattern: abort at PARAMCHECK, before
-  // any evolution, in exactly the configurations the loop cannot yet serve).
-  // The table source is relaxed one consumer at a time ([MCNX-GPU-10]): the
-  // episode driver evaluates the resident tables, the emission loop does not
-  // yet.
-  if (enable_emission && CCTK_EQUALS(opacity_source, "table"))
-    CCTK_VERROR(
-        "MCNuX::enable_emission = yes requires MCNuX::opacity_source = "
-        "\"analytic\": the emission loop does not evaluate the resident "
-        "weaklib tables yet ([MCNX-GPU-10]). Use the analytic coefficient "
-        "source, or disable emission.");
-  // Trapped-regime guard (specs/trapped-regime-treatment.md [MCNX-TRP-02]):
-  // the relabeling must act on emission and event sampling together, and the
-  // emission loop has no table source yet (the guard above).
+  // Trapped-regime guard (specs/trapped-regime-treatment.md [MCNX-TRP-02]).
+  // Emission and the episode driver each evaluate the resident tables, but the
+  // table source is relaxed one combination at a time ([MCNX-GPU-10]), and the
+  // relabeled scheme on table coefficients has not been verified yet.
   if (CCTK_EQUALS(trapped_scheme, "relabeled") &&
       CCTK_EQUALS(opacity_source, "table"))
     CCTK_VERROR(
         "MCNuX::trapped_scheme = \"relabeled\" requires "
         "MCNuX::opacity_source = \"analytic\": the relabeling must act on "
-        "emission and event sampling together ([MCNX-TRP-02]), and the "
-        "emission loop does not evaluate the resident weaklib tables yet "
-        "([MCNX-GPU-10]). Use the analytic coefficient source, or keep the "
-        "explicit scheme.");
+        "emission and event sampling together ([MCNX-TRP-02]), and that is "
+        "not yet verified with the weaklib tables ([MCNX-GPU-10]). Use the "
+        "analytic coefficient source, or keep the explicit scheme.");
   // Ledger-closure auditability guard ([MCNX-HYD-05]): the synthetic-deposit
   // fixture normalizes with synthfix::dV * synthfix::dt = 0.5 while the real
   // emission contributor normalizes with the grid's cell volume times the
@@ -101,6 +90,13 @@ extern "C" void MCNuX_ParamCheck(CCTK_ARGUMENTS) {
         "specs/verification-suite-design.md:255-279); without the emission "
         "loop there is no step to reduce. Enable emission, or turn the "
         "statistical writer off.");
+  if (test_stats_emission && CCTK_EQUALS(opacity_source, "table"))
+    CCTK_VERROR(
+        "MCNuX::test_stats_emission = yes requires MCNuX::opacity_source = "
+        "\"analytic\": the weaklib tables emit no nu_x ([MCNX-OPA-05]), and "
+        "MCNuX_StatsEmission needs packets of every species ([MCNX-VER-07]). "
+        "Use the analytic coefficient source, or turn the statistical writer "
+        "off.");
 
   // stats-beam guards ([MCNX-VER-07]; the test_stats_emission precedent
   // above and the id-collision precedent below): the beam benchmark reduces

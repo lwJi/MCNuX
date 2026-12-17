@@ -69,6 +69,8 @@ HostTableViews host_table_views(const HostBaselineTables &tables) {
   v.emab_nD = emab.nPoints[1];
   v.emab_nT = emab.nPoints[2];
   v.emab_nY = emab.nPoints[3];
+  host.emab_Es_MeV = viewed(emab.common.energyGrid.points,
+                            std::array{v.emab_nE}, "EmAb linear E");
   v.emab_LogEs =
       viewed(host.emab_log10_axes[0], std::array{v.emab_nE}, "EmAb E");
   v.emab_LogDs =
@@ -153,8 +155,8 @@ void ResidentBaselineTables::upload_array(
   num_elements_ += std::size_t(count);
 }
 
-ResidentBaselineTables::ResidentBaselineTables(const BaselineTableViews &host)
-    : views_(host) {
+ResidentBaselineTables::ResidentBaselineTables(const HostTableViews &host)
+    : views_(host.views), energy_nodes_{host.emab_Es_MeV, host.views.emab_nE} {
   constexpr auto Log = wli::AxisKind::Log;
   constexpr auto Linear = wli::AxisKind::Linear;
   constexpr auto NotInterp = wli::AxisKind::NotInterp;
@@ -184,6 +186,7 @@ ResidentBaselineTables::ResidentBaselineTables(const BaselineTableViews &host)
   upload_array(eos_axes_[0], v.eos_nD, v.eos_Ds);
   upload_array(eos_axes_[1], v.eos_nT, v.eos_Ts_K);
   upload_array(eos_axes_[2], v.eos_nY, v.eos_Ys);
+  upload_array(emab_Es_MeV_, energy_nodes_.count, energy_nodes_.E_MeV);
 }
 
 // ---------------------------------------------------------------------------
@@ -196,11 +199,18 @@ std::optional<ResidentBaselineTables> g_resident;
 
 int g_upload_count = 0; // cumulative over the run; must end at one
 
+const ResidentBaselineTables &resident_tables() {
+  if (!g_resident)
+    CCTK_VERROR("MCNuX table coefficients were requested, but no baseline "
+                "tables are resident on the device ([MCNX-GPU-09])");
+  return *g_resident;
+}
+
 } // namespace
 
 // The "MCNuX uploaded ..." line is the upload-count observable of
 // agent_scripts/gate_paramcheck.sh.
-void upload_baseline_tables(const BaselineTableViews &host) {
+void upload_baseline_tables(const HostTableViews &host) {
   if (g_resident)
     CCTK_VERROR(
         "MCNuX baseline tables are already resident on the device; they "
@@ -218,11 +228,10 @@ void upload_baseline_tables(const BaselineTableViews &host) {
 }
 
 RangedTableCoefficients resident_table_coefficients(ClampCounters *counters) {
-  if (!g_resident)
-    CCTK_VERROR("MCNuX table coefficients were requested, but no baseline "
-                "tables are resident on the device ([MCNX-GPU-09])");
-  return {BaselineTableCoefficients{g_resident->views()}, counters};
+  return {BaselineTableCoefficients{resident_tables().views()}, counters};
 }
+
+EnergyNodes resident_energy_nodes() { return resident_tables().energy_nodes(); }
 
 // ---------------------------------------------------------------------------
 // Residency parity

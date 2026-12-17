@@ -29,6 +29,7 @@
 #include <optional>
 #include <stdexcept>
 #include <string>
+#include <vector>
 
 namespace MCNuX {
 
@@ -160,11 +161,20 @@ extern "C" void MCNuX_LoadTables(CCTK_ARGUMENTS) {
              iso.count, iso.opens, detail::num_species_loaded(tables.iso),
              extents_string(tables.iso.nPoints).c_str(), iso_src.path.c_str());
 
+  // The reader's energy nodes, for agent_scripts/gate_paramcheck.sh to compare
+  // the emitted energies with: logged here so that the reference does not pass
+  // through the resident copy that emission uses.
+  if (test_emission) {
+    const std::vector<double> &nodes = tables.emab.common.energyGrid.points;
+    for (std::size_t i = 0; i < nodes.size(); ++i)
+      CCTK_VINFO("MCNuX EmAb energy node %zu: %.17g MeV", i, nodes[i]);
+  }
+
   {
     const HostTableViews host = host_table_views(tables);
     if (test_table_load && test_synthetic_packets)
       record_parity_references(tables, host.views);
-    upload_baseline_tables(host.views);
+    upload_baseline_tables(host);
   }
   g_host_tables.reset();
 }

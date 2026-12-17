@@ -89,7 +89,7 @@ extern "C" void MCNuX_ClampFixture(CCTK_ARGUMENTS) {
   // The fixture's own copy; never the run's resident tables.
   const HostBaselineTables tables = synthetic_baseline_tables();
   const HostTableViews host = host_table_views(tables);
-  const ResidentBaselineTables resident(host.views);
+  const ResidentBaselineTables resident(host);
 
   amrex::Gpu::DeviceVector<ClampCounters> clamps(1, ClampCounters{});
   const RangedTableCoefficients table{

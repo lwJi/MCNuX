@@ -50,11 +50,10 @@
 // bin_integrated_eta remains the sanctioned bridge from the SPECTRAL eta of
 // the frozen coefficient interface (mcnux_coefficients.hxx, Coefficients.eta
 // semantics unchanged) to the bin-integrated eta_b the count law consumes.
-// What remains deferred to the runtime creation loop (emit-core) is only:
-// the log10 -> linear conversion of the table's energy nodes, the table
-// wiring (RangedTableCoefficients), analytic-source binning, and the actual
-// creation-loop call sites (including the uniform -> physical mapping call
-// sites fed by CreationUniforms).
+// The runtime creation loop (mcnux_emission.cxx) supplies the nodes: the
+// resident linear-MeV nodes of the EmAb table (resident_energy_nodes() of
+// mcnux_table_residency.hxx) with the table source, a pinned fixture grid with
+// the analytic one.
 //
 // RNG discipline (mcnux_tetrad.hxx precedent): the wrappers below do ONLY
 // (q, e, k) bookkeeping; direction math is the existing
@@ -79,6 +78,7 @@
 
 #include <cassert>
 #include <cstdint>
+#include <limits>
 
 namespace MCNuX {
 
@@ -125,6 +125,15 @@ constexpr std::int64_t emission_count(double N_p, double u_draw) noexcept {
   return base + (u_draw < frac ? 1 : 0);
 }
 
+// The largest N_p the creation loop accepts: the AMReX particle-id space
+// ([MCNX-GPU-04]), far below where the int64 cast above becomes undefined.
+inline constexpr double max_packet_count = 549755813885.0; // 2^39 - 3
+
+// Whether N_p may be passed to emission_count(). False for NaN.
+constexpr bool packet_count_acceptable(double N_p) noexcept {
+  return N_p >= 0.0 && N_p <= max_packet_count;
+}
+
 // ---------------------------------------------------------------------------
 // Per-packet initialization quantities  [MCNX-PKT-03]
 // ---------------------------------------------------------------------------
@@ -161,10 +170,10 @@ constexpr double packet_weight(double E_p, double nu) noexcept {
 // for non-uniform node spacing.
 //
 // The nodes are LINEAR MeV, strictly increasing (caller precondition,
-// spot-checked by the E_lo < E_hi assert). The baseline opacity table
-// stores log10 nodes (BaselineTableViews.emab_LogEs); converting them to
-// linear MeV (10^x is not constexpr-portable) is the runtime creation
-// loop's job, which then hands the linear array here.
+// spot-checked by the E_lo < E_hi assert). For the baseline tables they are
+// the file's own nodes, never 10^x of the log10 nodes the opacity kernels
+// interpolate on (BaselineTableViews.emab_LogEs): that is not bitwise the
+// same. The optional bin edge/width arrays of some table files are ignored.
 //
 // Cadence contract for the count-law path ([MCNX-PKT-02]/[MCNX-PKT-06]
 // count-law determinism): bin_integrated_eta is evaluated exactly once per
@@ -517,6 +526,17 @@ static_assert(detail::count_law_degeneracy_holds(),
 static_assert(detail::emission_count_table_holds(),
               "[MCNX-PKT-02] emission_count must be floor(N_p) plus one iff "
               "u_draw < N_p - floor(N_p) (strict <, u in [0, 1))");
+static_assert(max_packet_count == double((std::int64_t{1} << 39) - 3) &&
+                  packet_count_acceptable(0.0) &&
+                  packet_count_acceptable(max_packet_count) &&
+                  !packet_count_acceptable(max_packet_count + 1.0) &&
+                  !packet_count_acceptable(-1.0) &&
+                  !packet_count_acceptable(
+                      std::numeric_limits<double>::infinity()) &&
+                  !packet_count_acceptable(
+                      std::numeric_limits<double>::quiet_NaN()),
+              "[MCNX-PKT-02] only counts inside the particle-id space may "
+              "reach the integer cast of emission_count");
 static_assert(bin_center_energy(10.5, 12.5) == 11.5,
               "[MCNX-PKT-03] packet energy is the bin center "
               "0.5 (E_lo + E_hi), exact");

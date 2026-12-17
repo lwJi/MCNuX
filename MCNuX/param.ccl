@@ -184,7 +184,12 @@ CCTK_REAL eta_scale[3] "Analytic-mode emissivity scale eta_scale per species [di
 # E_p, splitting, or rouletting would be a spec change). The spec pins no
 # default; 10 MeV is a typical supernova-neutrino energy scale. STEERABLE=
 # NEVER: the emission loop captures it once at startup, and mid-run changes
-# would alter realized packet counts and golden data.
+# would alter realized packet counts and golden data. With
+# opacity_source = "table" the default is far too small: the count law takes the
+# physical cell volume and time step, and real emissivities need E_p of order
+# 1e50 MeV for a few packets per step on a small code-unit box
+# (agent_scripts/gates/table_emission_ok.par). An expected count beyond the
+# particle-id space aborts the run with a message naming E_p.
 
 CCTK_REAL E_p "Target packet fluid-frame energy [MeV] (specs/packet-representation-and-sampling.md [MCNX-PKT-02])" STEERABLE=NEVER
 {
@@ -199,9 +204,10 @@ CCTK_REAL E_p "Target packet fluid-frame energy [MeV] (specs/packet-representati
 # emission ledger deltas into the source-term variables. Off by default —
 # every pre-existing benchmark runs without the production population — and
 # STEERABLE=NEVER, because the routine's scheduling is decided from it at
-# startup. MCNuX_ParamCheck forbids it together with
-# opacity_source = "table" (the loop does not evaluate the tables yet) and with
-# test_synthetic_packets (fixture ids would collide with production ids).
+# startup. Works with either opacity_source; the energy bins are those of the
+# EmAb table with "table" (no nu_x emission, [MCNX-OPA-05]), and a fixed
+# two-bin fixture grid with "analytic". MCNuX_ParamCheck forbids it together
+# with test_synthetic_packets (fixture ids would collide with production ids).
 
 BOOLEAN enable_emission "Run the production emission/creation loop each transport step" STEERABLE=NEVER
 {
@@ -238,8 +244,8 @@ BOOLEAN enable_interactions "Run the sampling-episode driver (interaction compet
 # bin) comes from the [MCNX-TRP-04] selection rule (trp_xi below) unless
 # trp_alpha_fixed overrides it. STEERABLE=NEVER: the drivers capture the
 # scheme once at startup (TrpParams of mcnux_trp.hxx). MCNuX_ParamCheck
-# forbids "relabeled" with opacity_source = "table": the relabeling must act
-# on emission too, which has no table source yet.
+# forbids "relabeled" with opacity_source = "table": that combination is not
+# verified yet ([MCNX-GPU-10]).
 
 KEYWORD trapped_scheme "Trapped-regime treatment (specs/trapped-regime-treatment.md [MCNX-TRP-01/02])" STEERABLE=NEVER
 {
@@ -333,7 +339,9 @@ BOOLEAN test_clamp_fixture "Evaluate synthetic tables at pinned states with know
 # into the MCNuX::mcnux_packet_diag and mcnux_emission_diag tables, and every
 # packet's state at creation into MCNuX::mcnux_creation_diag
 # (row = packet id - 1; the tables' declared SIZE bounds the total
-# emitted count, enforced by a hard error). Off by default — verification
+# emitted count, enforced by a hard error). It also logs every created packet's
+# species, energy bin, energy and weight and, with the table source, the EmAb
+# energy nodes. Off by default — verification
 # scaffolding — and STEERABLE=NEVER (storage and scheduling decided at
 # startup). Meaningful only together with enable_emission.
 
