@@ -411,6 +411,12 @@
 //                                                 eta(nu_x) = 0 exactly
 //                                                 [MCNX-OPA-05], electron-type
 //                                                 eta > 0, no clamp)
+// 194       ledger.closure.packet_scale_balanced  [MCNX-HYD-05] (momenta of
+//                                                 ~1e-59 code units close with
+//                                                 residual 0)
+// 195       ledger.closure.packet_scale_leak      [MCNX-HYD-05] (a 2% imbalance
+//                                                 there fails on P^t and each
+//                                                 P_i)
 //
 // Tiers, per specs/README.md and the tolerance discussion in mcnux_units.hxx:
 //   * exact   — pass requires a measured error of identically 0 (KATs, the
@@ -613,6 +619,12 @@ void run_battery(Battery &b) {
   // the resident linear nodes, and the bin centers and emissivities that a
   // kernel forms from them on the same synthetic tables.
   append_table_emission_rows(b);
+
+  // Rows 194..195 — the conservation-ledger closure verdict of
+  // specs/hydro-coupling-source-terms.md [MCNX-HYD-05] at the scale of real
+  // packet momenta, through mcnux_srcterms.hxx: balanced passes, a 2%
+  // imbalance fails on every momentum channel.
+  append_ledger_packet_scale_rows(b);
 }
 
 // Size of the MCNuX::mcnux_selftest array as declared in interface.ccl.

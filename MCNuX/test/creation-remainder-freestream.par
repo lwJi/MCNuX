@@ -25,9 +25,8 @@
 #     mcnux_packet_diag / mcnux_emission_diag rows and is counted in
 #     mcnux_escape_diag (count, Sum N, Sum N p^t); nobody else is;
 #   * its mcnux_creation_diag row persists;
-#   * mcnux_ledger_diag: lg_residual <= 1e-13 lg_gross on every channel,
-#     judged from the columns directly (lg_pass floors the denominator at
-#     eps0 = 1e-30, far above these ~1e-59 code-unit momenta). An escape
+#   * mcnux_ledger_diag: lg_pass = 1 on every channel, each active one judged
+#     against its own gross activity (lg_residual <= 1e-13 lg_gross). An escape
 #     deposits nothing: the ledger holds the emission events only.
 #
 # ODESolvers must be active: ADMBaseX and HydroBaseX initial data are both

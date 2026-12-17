@@ -1,5 +1,5 @@
 // ---------------------------------------------------------------------------
-// Rows 60..65 and 128..133 of the MCNuX unit self-test battery (index -> name
+// Rows 60..65, 128..133 and 194..195 of the MCNuX unit self-test battery (index -> name
 // table in mcnux_selftest.cxx) — the [MCNX-HYD-02] source-term ledger
 // arithmetic and the [MCNX-HYD-05] conservation-ledger closure audit of
 // specs/hydro-coupling-source-terms.md. Pure-function fixtures through the
@@ -117,11 +117,27 @@ void append_ledger_closure_rows(Battery &b) {
 
   // Row 133 — the all-zero list passes via the documented eps0 floor: zero
   // gross activity flips the denominator to ledger_eps0, and the exactly-zero
-  // residual passes the resulting 1e-43 bound.
+  // residual passes the resulting 1e-113 bound.
   const LedgerClosure z = ledger_closure(0.0, 0.0, 0.0);
   b.add_boolean("ledger.closure.allzero_floor",
                 z.pass && z.residual == 0.0 &&
                     z.bound == ledger_rtol * ledger_eps0);
+}
+
+// Rows 194..195 — the closure verdict at the scale of real packet momenta
+// (~1e-59 code units) on detail::packet_scale_fixture(). Judged through the
+// verdict only: approx_eq has an absolute floor of 1e-30 and would accept
+// anything at this scale.
+void append_ledger_packet_scale_rows(Battery &b) {
+  // Row 194 — the balanced ledger closes, residual exactly 0 on all channels.
+  b.add_boolean("ledger.closure.packet_scale_balanced",
+                detail::packet_scale_balanced_passes());
+
+  // Row 195 — a 2% imbalance fails on each of P^t, P_x, P_y, P_z.
+  bool all_detect = true;
+  for (int c = 0; c < 4; ++c)
+    all_detect = all_detect && detail::packet_scale_leak_fails(c);
+  b.add_boolean("ledger.closure.packet_scale_leak", all_detect);
 }
 
 } // namespace MCNuX

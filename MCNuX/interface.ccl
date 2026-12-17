@@ -58,7 +58,7 @@ CCTK_INT mcnux_transport_diag TYPE=SCALAR
 # Not checkpointed: the battery is recomputed from nothing but code, so it is
 # not part of any evolved state.
 
-CCTK_REAL mcnux_selftest TYPE=ARRAY DIM=1 SIZE=194 DISTRIB=CONSTANT TAGS='checkpoint="no"'
+CCTK_REAL mcnux_selftest TYPE=ARRAY DIM=1 SIZE=196 DISTRIB=CONSTANT TAGS='checkpoint="no"'
 {
   selftest_error
   selftest_pass
@@ -146,8 +146,9 @@ CCTK_REAL mcnux_fluid_diag TYPE=ARRAY DIM=1 SIZE=8 DISTRIB=CONSTANT TAGS='checkp
 # the gross event activity Sum_events |dX| (the closure denominator), the
 # residual |grid + net|, and the pass flag of
 #   residual <= 1e-13 * max(gross, eps0)
-# (ledger_rtol/ledger_eps0 of src/mcnux_srcterms.hxx, where the eps0 floor is
-# documented). Same shape idiom as mcnux_packet_diag/mcnux_fluid_diag;
+# (ledger_rtol/ledger_eps0 of src/mcnux_srcterms.hxx; eps0 lies far below
+# packet-scale momenta, ~1e-59 code units, so every active channel is judged
+# against its own gross activity). Same shape idiom as mcnux_packet_diag/mcnux_fluid_diag;
 # storage is parameter-gated (schedule.ccl); not checkpointed: the table is
 # recomputed from the source variables and the synthetic event list every
 # fill.
