@@ -20,8 +20,9 @@
 # tables, scatter with a closing ledger ([MCNX-HYD-05]), never absorb or emit a
 # nu_x, report their range clamps and repeat exactly
 # ([MCNX-GPU-10], [MCNX-GPU-11], [MCNX-OPA-05]). Emission must also use
-# the table's own energy grid and leave cells below the tabulated densities
-# dark ([MCNX-PKT-03], [MCNX-OPA-06]). The relabeled scheme must keep
+# the table's own energy grid, leave cells below the tabulated densities
+# dark, and create both electron species in a hot, neutron-rich fluid
+# ([MCNX-PKT-03], [MCNX-OPA-06], [MCNX-OPA-04]). The relabeled scheme must keep
 # kappa_a' Dt_c <= xi in every cell ([MCNX-TRP-04]), and with alpha fixed to 1 it
 # must reproduce the explicit run exactly ([MCNX-TRP-05]).
 #
@@ -181,14 +182,17 @@ emission_lines() { # <name>; one per step, then one per packet (test_emission)
     -e 'MCNuX emission created packet' "$outdir/$1.log"
 }
 
-# Over all steps: the number of steps, packets created, nu_x among them, and the
-# number of energy bins (0 if it changes between steps).
+# Over all steps: the number of steps, packets created, nu_x among them, the
+# number of energy bins (0 if it changes between steps), and the nu_e and nu_e_bar
+# among the packets.
 emission_totals() { # <name>
-  sed -n 's/.*MCNuX emission step [0-9]*: created \([0-9]*\) packets (nu_e [0-9]*, nu_e_bar [0-9]*, nu_x \([0-9]*\)) on \([0-9]*\) energy bins.*/\1 \2 \3/p' \
+  sed -n 's/.*MCNuX emission step [0-9]*: created \([0-9]*\) packets (nu_e \([0-9]*\), nu_e_bar \([0-9]*\), nu_x \([0-9]*\)) on \([0-9]*\) energy bins.*/\1 \4 \5 \2 \3/p' \
     "$outdir/$1.log" |
     awk '{ if (NR > 1 && $3 != bins) mixed = 1
-           steps++; packets += $1; nux += $2; bins = $3 }
-         END { print steps + 0, packets + 0, nux + 0, mixed ? 0 : bins + 0 }'
+           steps++; packets += $1; nux += $2; bins = $3
+           nue += $4; nuebar += $5 }
+         END { print steps + 0, packets + 0, nux + 0, mixed ? 0 : bins + 0,
+                     nue + 0, nuebar + 0 }'
 }
 
 clamp_lines() { # <name>; the initial leg prints a zero line before any step
@@ -324,6 +328,19 @@ check_created_packets() { # <name>
     return 1
   fi
   echo "✓ $name: $result"
+}
+
+# Both electron species must be emitted, and together they must be all packets.
+check_both_species() { # <name>
+  local name="$1" steps packets nux bins nue nuebar
+  read -r steps packets nux bins nue nuebar <<< "$(emission_totals "$name")"
+  if [ "$steps" -ne 2 ] || [ "$nue" -lt 1 ] || [ "$nuebar" -lt 1 ] ||
+     [ "$nux" -ne 0 ] || [ "$bins" -lt 1 ] ||
+     [ "$((nue + nuebar))" -ne "$packets" ]; then
+    echo "✗ $name: $steps emission steps, $nue nu_e, $nuebar nu_e_bar, $nux nu_x, $packets packets, $bins bins (expected 2, at least 1, at least 1, 0, the sum of the species, at least 1)"
+    return 1
+  fi
+  echo "✓ $name: $nue nu_e and $nuebar nu_e_bar emitted, no nu_x"
 }
 
 # Two finished runs must have the same files and the same episode, emission and
@@ -507,7 +524,23 @@ if [ -r "$tables/wl-EOS-SFHo-15-25-50.h5" ] &&
     rc=1
   fi
 
-  # [MCNX-TRP-05] the same run through the relabeled branch with alpha = 1.
+  # [MCNX-OPA-04], [MCNX-GPU-10] hot, neutron-rich fluid, which emits both
+  # electron species.
+  smoke=table_emission_nuebar_ok
+  rm -rf "${outdir:?}/$smoke"
+  if check_run "$smoke" 'MCNuX transport step 2:' 'MCNuX emission step 1: created'; then
+    for table in EOS EmAb Iso; do
+      check_once "$smoke" "MCNuX loaded $table table:" || rc=1
+    done
+    check_once "$smoke" 'MCNuX uploaded baseline tables:' || rc=1
+    check_both_species "$smoke" || rc=1
+    check_clamps "$smoke" 'E 0, rho 0, T 0, Ye 0' || rc=1
+    check_repeatable "$smoke" || rc=1
+  else
+    rc=1
+  fi
+
+  # [MCNX-TRP-05] table_emission_ok through the relabeled branch with alpha = 1.
   one=table_alpha_one_ok
   rm -rf "${outdir:?}/$one"
   if check_run "$one" 'MCNuX transport step 2:' 'MCNuX emission step 1: created'; then
@@ -547,7 +580,7 @@ if [ -r "$tables/wl-EOS-SFHo-15-25-50.h5" ] &&
   # creation-step remainder once.
   clamped=table_emission_clamp_ok
   if check_run "$clamped" 'MCNuX transport step 2:'; then
-    read -r steps packets nux bins <<< "$(emission_totals "$clamped")"
+    read -r steps packets nux bins _ <<< "$(emission_totals "$clamped")"
     episodes=$(episode_total "$clamped" 'episodes')
     if [ "$steps" -ne 2 ] || [ "$packets" -lt 100 ] || [ "$nux" -ne 0 ] ||
        [ "$bins" -lt 1 ] || [ "$episodes" -lt 1 ]; then
@@ -563,7 +596,7 @@ if [ -r "$tables/wl-EOS-SFHo-15-25-50.h5" ] &&
   fi
 else
   skipped="; valid and malformed table loads, residency parity, table interactions, table emission and table relabeling skipped (no tables)"
-  echo "- table_load_emab_abort, table_load_iso_abort, table_load_ok, table_interactions_ok, table_interactions_clamp_ok, table_emission_ok, table_alpha_one_ok, table_relabeled_ok, table_emission_clamp_ok: skipped (no tables in $tables)"
+  echo "- table_load_emab_abort, table_load_iso_abort, table_load_ok, table_interactions_ok, table_interactions_clamp_ok, table_emission_ok, table_emission_nuebar_ok, table_alpha_one_ok, table_relabeled_ok, table_emission_clamp_ok: skipped (no tables in $tables)"
 fi
 
 if [ "$rc" -eq 0 ]; then
