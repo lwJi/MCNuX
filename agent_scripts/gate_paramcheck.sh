@@ -1,15 +1,20 @@
 #!/bin/bash
 
-# Non-harness gate for the MCNuX_ParamCheck startup guards:
+# Non-harness gate for MCNuX's startup aborts. The MCNuX_ParamCheck guards:
 #   - specs/carpetx-thorn-integration.md [MCNX-CTX-06] ("Paramcheck guard
 #     (exact)"): CarpetX::use_subcycling = yes;
 #   - specs/particle-container-and-gpu.md [MCNX-GPU-10]: the table coefficient
 #     source combined with emission, interactions or the relabeled scheme;
 #   - the packet-id collision ([MCNX-GPU-04]) of the synthetic packet seeder
-#     with the emission loop.
+#     with the emission loop;
+# and the table load of MCNuX_LoadTables:
+#   - [MCNX-GPU-08], [MCNX-OPA-08]: a missing or structurally malformed
+#     weaklib table, and exactly one load per table in a valid run.
 # For each, the rejected parameter file must abort at CCTK_PARAMCHECK with
 # that guard's own error, and the identical file with one parameter flipped
-# must run.
+# must run. The table-load cases need the production tables under
+# $HOME/Datas/wl_tables (agent_scripts/sandbox/setup.sh), except for the
+# missing-file abort; without them (CI) the rest is reported as skipped.
 #
 # This cannot be a Cactus regression test (specs/verification-suite-design.md:
 # a deliberately-aborting run would be scored as a failure by the harness), so
@@ -123,14 +128,32 @@ check_run() { # <name> [<run evidence>...]
   echo "✓ $name: ran to completion with the guard scheduled"
 }
 
-gate_case() { # <key> <abort name> <expected message> <ok name> [<evidence>...]
-  local key="$1" abort="$2" message="$3" ok="$4"
-  shift 4
-  if ! check_twins "$key" "$abort" "$ok"; then
-    rc=1
-    return
+# For a valid run already made by check_run: the text must appear on exactly
+# one log line (check_run's evidence only proves that it appears).
+check_once() { # <name> <text>
+  local name="$1" text="$2" count
+  count=$(grep -cF -- "$text" "$outdir/$name.log")
+  if [ "$count" -ne 1 ]; then
+    echo "✗ $name: \"$text\" appears on $count log lines (expected 1)"
+    return 1
   fi
-  check_abort "$abort" "$message" || rc=1
+  echo "✓ $name: exactly one \"$text\""
+}
+
+# The abort half of a pair, on its own where several abort parfiles share one
+# valid twin. Returns nonzero only if the pair itself is invalid.
+abort_case() { # <key> <abort name> <expected message> <ok name>
+  if ! check_twins "$1" "$2" "$4"; then
+    rc=1
+    return 1
+  fi
+  check_abort "$2" "$3" || rc=1
+}
+
+gate_case() { # <key> <abort name> <expected message> <ok name> [<evidence>...]
+  local ok="$4"
+  abort_case "$1" "$2" "$3" "$4" || return
+  shift 4
   check_run "$ok" "$@" || rc=1
 }
 
@@ -160,8 +183,41 @@ gate_case 'MCNuX::enable_emission' \
   seeder_collision_abort 'MCNuX::enable_emission = yes is incompatible with MCNuX::test_synthetic_packets = yes' \
   seeder_collision_ok 'MCNuX transport step 2:' 'MCNuX seeded 8 synthetic packets'
 
+# [MCNX-GPU-08] table load. The EOS table is loaded first, so its missing-file
+# abort needs no tables. The malformed cases pass a real table of the wrong
+# kind: valid HDF5, wrong structure.
+skipped=""
+abort_case 'MCNuX::eos_table_path' \
+  table_load_missing_abort 'MCNuX cannot load the EOS table: file is missing or unreadable (MCNuX::eos_table_path = ' \
+  table_load_ok
+tables="$HOME/Datas/wl_tables/use_for_production"
+if [ -r "$tables/wl-EOS-SFHo-15-25-50.h5" ] &&
+   [ -r "$tables/wl-Op-SFHo-15-25-50-E40-EmAb.h5" ] &&
+   [ -r "$tables/wl-Op-SFHo-15-25-50-E40-Iso.h5" ]; then
+  abort_case 'MCNuX::emab_table_path' \
+    table_load_emab_abort 'MCNuX cannot load the EmAb table: file is not a structurally valid weaklib table of this kind (MCNuX::emab_table_path = ' \
+    table_load_ok
+  abort_case 'MCNuX::iso_table_path' \
+    table_load_iso_abort 'MCNuX cannot load the Iso table: file is not a structurally valid weaklib table of this kind (MCNuX::iso_table_path = ' \
+    table_load_ok
+  if check_run table_load_ok 'MCNuX transport step 2:' \
+       'MCNuX loaded EOS table: load count 1, file opens 1,' \
+       'MCNuX loaded EmAb table: load count 1, file opens 1, species count 2,' \
+       'MCNuX loaded Iso table: load count 1, file opens 1, species count 2,'
+  then
+    for table in EOS EmAb Iso; do
+      check_once table_load_ok "MCNuX loaded $table table:" || rc=1
+    done
+  else
+    rc=1
+  fi
+else
+  skipped="; valid and malformed table loads skipped (no tables)"
+  echo "- table_load_emab_abort, table_load_iso_abort, table_load_ok: skipped (no tables in $tables)"
+fi
+
 if [ "$rc" -eq 0 ]; then
-  echo "✓ gate paramcheck (MCNX-CTX-06, MCNX-GPU-10, fixture collision)"
+  echo "✓ gate paramcheck (MCNX-CTX-06, MCNX-GPU-10, fixture collision, MCNX-GPU-08$skipped)"
 else
   echo "✗ gate paramcheck failed — logs: $outdir/<parfile name>.log" >&2
 fi

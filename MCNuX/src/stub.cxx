@@ -18,6 +18,7 @@
 #include "mcnux_stats_scatterbox.hxx"
 #include "mcnux_stats_writer.hxx"
 #include "mcnux_table_coeffs.hxx"
+#include "mcnux_table_load.hxx"
 #include "mcnux_table_range.hxx"
 #include "mcnux_tetrad.hxx"
 #include "mcnux_trp.hxx"

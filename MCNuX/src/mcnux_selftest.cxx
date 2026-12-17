@@ -369,6 +369,20 @@
 //                                                 variance sigma exact on a
 //                                                 perfect square:
 //                                                 sqrt(1/4) = 1/2)
+// 174..176  tblload.accept.{eos, emab, iso}       [MCNX-GPU-08] (structural
+//                                                 validators accept a
+//                                                 well-formed synthetic table
+//                                                 of non-production size)
+// 177..179  tblload.reject.{species_count,
+//                           short_species,
+//                           species_order}        [MCNX-OPA-08] (two-species
+//                                                 axis, both opacity tables,
+//                                                 each for its own reason)
+// 180..183  tblload.reject.{nonmonotonic_axis,
+//                           missing_mu, axis_name,
+//                           nonfinite_offset}     [MCNX-GPU-08] (malformed
+//                                                 tables that the readers
+//                                                 accept)
 //
 // Tiers, per specs/README.md and the tolerance discussion in mcnux_units.hxx:
 //   * exact   — pass requires a measured error of identically 0 (KATs, the
@@ -546,6 +560,13 @@ void run_battery(Battery &b) {
   // (lambda + 2 lambda^2)/n, and exact perfect-square sqrt fixtures for
   // both sigmas (one at the pinned N_p = 2^20).
   append_stats_scatterbox_rows(b);
+
+  // Rows 174..183 — the structural table validators of
+  // specs/particle-container-and-gpu.md [MCNX-GPU-08] (and the two-species
+  // axis of [MCNX-OPA-08]) through mcnux_table_load.hxx: well-formed
+  // synthetic host tables are accepted, and each injected defect is rejected
+  // for its own reason.
+  append_table_load_rows(b);
 }
 
 // Size of the MCNuX::mcnux_selftest array as declared in interface.ccl.

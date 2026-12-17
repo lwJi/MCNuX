@@ -113,6 +113,37 @@ KEYWORD opacity_source "Transport-coefficient source (specs/opacity-eos-evaluati
   "analytic" :: "per-species gray Kirchhoff-form coefficients"
 } "table"
 
+# The three baseline weaklib tables of specs/particle-container-and-gpu.md
+# [MCNX-GPU-08]. Required, with no default and no fallback, when
+# opacity_source = "table" and a consumer is on (enable_emission,
+# enable_interactions, or test_table_load below); ignored otherwise. They are
+# read once, at CCTK_PARAMCHECK, by MCNuX_LoadTables; a missing, unreadable or
+# structurally malformed file aborts the run there. The production set is
+# named in the descriptions; any file of the same structure is accepted.
+
+STRING eos_table_path "Path of the weaklib EOS table (production file: wl-EOS-SFHo-15-25-50.h5)" STEERABLE=NEVER
+{
+  ".*" :: "path of an HDF5 file; empty means not set"
+} ""
+
+STRING emab_table_path "Path of the weaklib emission/absorption opacity table (production file: wl-Op-SFHo-15-25-50-E40-EmAb.h5)" STEERABLE=NEVER
+{
+  ".*" :: "path of an HDF5 file; empty means not set"
+} ""
+
+STRING iso_table_path "Path of the weaklib isoenergetic-scattering opacity table (production file: wl-Op-SFHo-15-25-50-E40-Iso.h5)" STEERABLE=NEVER
+{
+  ".*" :: "path of an HDF5 file; empty means not set"
+} ""
+
+# Load-only fixture of agent_scripts/gate_paramcheck.sh: loads the tables with
+# no consumer on. Effective only with opacity_source = "table"; it relaxes
+# none of the table guards in MCNuX_ParamCheck.
+
+BOOLEAN test_table_load "Load the weaklib tables even if no transport operator consumes them" STEERABLE=NEVER
+{
+} "no"
+
 # Analytic-mode coefficients, per species, indexed in the binding species
 # order of specs/conventions-and-units.md:110-114: [0] = nu_e, [1] = nu_e_bar,
 # [2] = nu_x (lumped heavy-lepton species). Formulas

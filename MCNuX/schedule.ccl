@@ -12,6 +12,24 @@ SCHEDULE MCNuX_ParamCheck AT CCTK_PARAMCHECK
   OPTIONS: global
 } "Abort when CarpetX subcycling is enabled (MCNuX transport is single-rate)"
 
+# Once-per-run load of the baseline weaklib tables
+# (specs/particle-container-and-gpu.md [MCNX-GPU-08]), only in runs that
+# select the table source and have something to load it for. CCTK_PARAMCHECK is
+# the one bin CarpetX traverses exactly once on both fresh starts and
+# recoveries: BASEGRID repeats on regrid, and INITIAL is skipped on recovery.
+# AFTER MCNuX_ParamCheck, so that a forbidden parameter combination is
+# reported as such rather than as a missing table path. Global mode, and no
+# READS:/WRITES: clauses, since no grid data is touched.
+
+if (CCTK_EQUALS(opacity_source, "table") && (enable_emission || enable_interactions || test_table_load))
+{
+  SCHEDULE MCNuX_LoadTables AT CCTK_PARAMCHECK AFTER MCNuX_ParamCheck
+  {
+    LANG: C
+    OPTIONS: global
+  } "Read and validate the baseline weaklib tables, aborting on any failure"
+}
+
 # Unit self-test battery of specs/verification-suite-design.md [MCNX-VER-06]
 # (the `unit-selftest` benchmark). Storage and scheduling are both guarded by
 # the parameter, so a production run carries neither the array nor the
