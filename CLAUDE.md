@@ -29,7 +29,7 @@ Headers:
 - `mcnux_trp.hxx` — trapped-regime opacity relabeling map + α-selection rule (`alpha_select`, `TrpParams`; runtime glue `trp_params_from_parameters()` lives in `mcnux_coefficients.cxx`).
 - `mcnux_srcterms.hxx` — exchange-ledger arithmetic + closure audit (`LedgerAudit`/`ledger_closure`, shared `synthfix` synthetic event list).
 - `mcnux_coefficients.hxx` — source-agnostic coefficient interface, analytic Kirchhoff-form formulas, table-vs-analytic dispatch.
-- `mcnux_table_coeffs.hxx` — baseline table-source coefficient assembly + νx dataset mapping.
+- `mcnux_table_coeffs.hxx` — baseline table-source coefficient assembly + νx dataset mapping; owns `elastic_opacity()` (the Iso dataset is a kernel moment Φ₀ in cm⁻¹ MeV⁻², never an opacity: κ_s = 4πE²Φ₀).
 - `mcnux_table_range.hxx` — table-range policy: clamping with counters, table-derived transparency floor, `RangedTableCoefficients` wrapper.
 - `mcnux_table_load.hxx` — host bundle of the three baseline weaklib tables (`host_baseline_tables()`) and its structural validators (`table_defect`).
 - `mcnux_table_residency.hxx` — host-to-device mapping of the baseline tables: `HostTableViews`, `ResidentBaselineTables`, and `resident_table_coefficients()`, the accessor runtime table consumers use (requires a clamp-counter pointer; aborts when nothing is resident); `resident_energy_nodes()` gives the file's linear-MeV energy nodes bitwise.
@@ -55,7 +55,7 @@ Compiled sources:
 - `mcnux_cadence.cxx` — transport cadence group.
 - `mcnux_coefficients.cxx` — parameter glue: coefficient-source selection and analytic params from `param.ccl` arrays.
 - `mcnux_table_load.cxx` — once-per-run table load at PARAMCHECK (`MCNuX_LoadTables`; needs `opacity_source="table"` plus a consumer or `test_table_load`), owner of the host bundle, which is uploaded and released before the routine returns.
-- `mcnux_table_residency.cxx` — once-per-run device upload and owner of the resident tables (released via `amrex::ExecOnFinalize`); `MCNuX_TableResidencyCheck` (bitwise parity over real packets; needs the table source, `test_table_load` and `test_synthetic_packets`).
+- `mcnux_table_residency.cxx` — once-per-run device upload and owner of the resident tables (released via `amrex::ExecOnFinalize`); `MCNuX_TableResidencyCheck` (bitwise parity over real packets; needs the table source, `test_table_load` and `test_synthetic_packets`); also the production-table κ_s magnitude check (`check_elastic_magnitude`).
 - `mcnux_clamp.cxx` — cumulative clamp-tally owner; `MCNuX_ClampDiag` (gated `test_clamp_diag`, writes `mcnux_clamp_diag`) and `MCNuX_ClampFixture` (gated `test_clamp_fixture`).
 - `mcnux_synth_tables.cxx` — builder of the synthetic tables.
 - `mcnux_srcterms.cxx` — source-term zeroing + synthetic-deposit contributor + `MCNuX_LedgerClosure` diagnostic (rank-local unigrid `amrex::ReduceSum` grid reduction, gated `test_ledger_closure`, writes `mcnux_ledger_diag`).

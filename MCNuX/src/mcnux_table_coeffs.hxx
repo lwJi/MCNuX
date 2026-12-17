@@ -13,29 +13,37 @@
 // is exactly the frozen TableEval contract of evaluate_coefficients(), so
 // the functor plugs into the `table` slot under CoefficientSource::Table.
 //
-// Assembly ([MCNX-OPA-04], opacity-eos-evaluation.md:193-220), electron-type
-// species s in {nu_e, nu_e_bar}:
+// Assembly ([MCNX-OPA-04]), electron-type species s in {nu_e, nu_e_bar}:
 //
 //   kappa_a(s, E) = EmAb(s; E, rho, T, Ye)                        [cm^-1]
-//   kappa_s(s, E) = Iso(s; E, rho, T, Ye; iMom = 0)               [cm^-1]
+//   kappa_s(s, E) = 4 pi E^2 Phi0(s; E, rho, T, Ye)               [cm^-1]
+//   Phi0          = Iso(s; E, rho, T, Ye; iMom = 0)       [cm^-1 MeV^-2]
 //   eta(s, E)     = c * kappa_a * f_eq(E; s) * 4 pi E^3/(hc)^3
 //                                              [MeV cm^-3 s^-1 MeV^-1]
 //   f_eq(E; s)    = 1/(exp((E - mu_nu(s))/T) + 1)   (E, mu_nu, T in MeV)
 //   mu_nu(nu_e)   = mu_e + mu_p - mu_n,  mu_nu(nu_e_bar) = -mu_nu(nu_e)
 //
 // with mu_e, mu_p, mu_n the EOS table's chemical-potential datasets (MeV)
-// evaluated at the same (rho, T, Ye). The Iso moment index is 0 (the l = 0
-// Legendre coefficient, the total elastic rate); the l = 1 slice is not
-// consumed by the baseline.
+// evaluated at the same (rho, T, Ye). The Iso dataset holds Legendre moments
+// of the scattering kernel, not opacities: 4 pi E^2 Phi0 is the total elastic
+// rate, matching the isotropic redraw. (The file's Units string, "Per
+// Centimeter", is misleading; the magnitude check in mcnux_table_residency.cxx
+// guards the normalization.) The l = 1 moment is not consumed by the baseline.
+// E is the energy of the lookup in every factor: RangedTableCoefficients
+// passes the clamped value ([MCNX-OPA-06]).
 //
-// nu_x mapping ([MCNX-OPA-05], opacity-eos-evaluation.md:222-239): nu_x has
-// NO dataset in the production EmAb/Iso tables (emab_species_slot /
-// iso_species_slot return no_table_slot for it — never a valid index), so it
-// is special-cased BEFORE any table call:
+// nu_x mapping ([MCNX-OPA-05]): nu_x has NO dataset in the production EmAb/Iso
+// tables (emab_species_slot / iso_species_slot return no_table_slot for it —
+// never a valid index), so it is special-cased BEFORE any table call:
 //
 //   kappa_a(nu_x, E) = 0        (from tabulated physics)
 //   eta(nu_x, E)     = 0        (from tabulated physics)
 //   kappa_s(nu_x, E) = 1/2 [kappa_s(nu_e, E) + kappa_s(nu_e_bar, E)]
+//                    = 4 pi E^2 1/2 [Phi0(nu_e, E) + Phi0(nu_e_bar, E)]
+//
+// The second form is the one evaluated: with a single scaling there is no
+// a*b + c*d for a compiler to fuse differently at different call sites, which
+// the bitwise parity checks would notice.
 //
 // The half-mean is the exact lump-average of the production chirality map
 // over the 2 nu + 2 nu_bar heavy species that nu_x aggregates. The
@@ -64,7 +72,7 @@
 //     trivially-copyable aggregate of pointers and extents, filled by the
 //     caller (mcnux_table_residency.hxx for the run's tables, the selftest
 //     fixtures for theirs).
-//   * NO caching: the nu_x kappa_s calls iso_evaluate twice per query
+//   * NO caching: the nu_x Phi0 average calls iso_evaluate twice per query
 //     (opacity-eos-evaluation.md:325-329 allows "none").
 //
 // Deliberately free of cctk.h and CarpetX includes: plain portable C++ (the
@@ -94,8 +102,16 @@ constexpr int chemical_potential_index(ChemicalPotential m) noexcept {
 }
 
 // The Iso moment index consumed by the baseline: the l = 0 Legendre
-// coefficient (total elastic rate). An index pin, not a physical constant.
+// coefficient Phi0 of the kernel. An index pin, not a physical constant.
 inline constexpr int iso_baseline_moment = 0;
+
+// The total elastic opacity [cm^-1] of the kernel moment phi0 [cm^-1 MeV^-2]
+// at energy E: the kernel integrated over the outgoing directions
+// ([MCNX-OPA-04]).
+AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE constexpr double
+elastic_opacity(double E_MeV, double phi0) noexcept {
+  return 4.0 * detail::pi * E_MeV * E_MeV * phi0;
+}
 
 // ---------------------------------------------------------------------------
 // The table-view bundle: every pointer/extent the assembly needs, and
@@ -174,10 +190,11 @@ struct BaselineTableCoefficients {
                                chemical_potential(ChemicalPotential::Mu_n, st));
   }
 
-  // kappa_s for one tabulated electron-type slot, iMom = 0, offset through
-  // the sanctioned iso_offset lookup.
+  // The kernel moment Phi0 [cm^-1 MeV^-2] of one tabulated electron-type slot,
+  // offset through the sanctioned iso_offset lookup. Not an opacity: see
+  // elastic_opacity().
   AMREX_GPU_HOST_DEVICE double
-  kappa_s_slot(int slot, double E_MeV, const FluidState &st) const noexcept {
+  iso_phi0_slot(int slot, double E_MeV, const FluidState &st) const noexcept {
     const wli::Real OS = iso_offset(v.iso_offsets, num_tabulated_species,
                                     v.iso_nMom, slot, iso_baseline_moment);
     return iso_evaluate(E_MeV, st.rho_cgs, st.T_MeV, st.Ye, v.iso_LogEs,
@@ -193,14 +210,14 @@ struct BaselineTableCoefficients {
   operator()(Species s, double E_MeV, const FluidState &st) const noexcept {
     // nu_x FIRST — it has no EmAb/Iso dataset (emab_species_slot /
     // iso_species_slot return no_table_slot = -1, not a valid index):
-    // kappa_a = eta = 0 exactly, kappa_s the exact half-mean of the two
-    // electron-type slots ([MCNX-OPA-05]).
+    // kappa_a = eta = 0 exactly, kappa_s the half-mean of the two
+    // electron-type slots, averaged first and scaled once ([MCNX-OPA-05]).
     if (s == Species::NuX) {
-      const double ks_nue =
-          kappa_s_slot(iso_species_slot(Species::NuE), E_MeV, st);
-      const double ks_nueb =
-          kappa_s_slot(iso_species_slot(Species::NuEBar), E_MeV, st);
-      return {0.0, 0.5 * (ks_nue + ks_nueb), 0.0};
+      const double phi0_nue =
+          iso_phi0_slot(iso_species_slot(Species::NuE), E_MeV, st);
+      const double phi0_nueb =
+          iso_phi0_slot(iso_species_slot(Species::NuEBar), E_MeV, st);
+      return {0.0, elastic_opacity(E_MeV, 0.5 * (phi0_nue + phi0_nueb)), 0.0};
     }
 
     // Electron-type assembly ([MCNX-OPA-04]).
@@ -209,7 +226,8 @@ struct BaselineTableCoefficients {
         E_MeV, st.rho_cgs, st.T_MeV, st.Ye, v.emab_LogEs, v.emab_nE,
         v.emab_LogDs, v.emab_nD, v.emab_LogTs, v.emab_nT, v.emab_Ys, v.emab_nY,
         v.emab_OS[ea], v.emab_table[ea]);
-    const double kappa_s = kappa_s_slot(iso_species_slot(s), E_MeV, st);
+    const double kappa_s =
+        elastic_opacity(E_MeV, iso_phi0_slot(iso_species_slot(s), E_MeV, st));
 
     // Kirchhoff closure: eta = c kappa_a f_eq 4 pi E^3/(hc)^3, with the
     // equilibrium occupancy at mu_nu(s); E, mu_nu, T all in MeV (the Kelvin
@@ -270,8 +288,8 @@ static_assert(chemical_potential_index(ChemicalPotential::Mu_e) == 0 &&
 
 // The baseline consumes only the l = 0 Iso moment.
 static_assert(iso_baseline_moment == 0,
-              "[MCNX-OPA-04] the baseline elastic rate is the l = 0 Legendre "
-              "coefficient (iMom = 0)");
+              "[MCNX-OPA-04] the baseline elastic rate is built from the "
+              "l = 0 Legendre moment of the kernel (iMom = 0)");
 
 } // namespace MCNuX
 

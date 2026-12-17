@@ -12,13 +12,16 @@
 #     weaklib table, and exactly one load per table in a valid run;
 #   - [MCNX-GPU-09], [MCNX-OPA-01]: that run uploads the tables once, and in
 #     every step the coefficients evaluated in packet kernels are bitwise equal
-#     to the host evaluation and to the WeakLibInterp kernels.
+#     to the host evaluation and to the WeakLibInterp kernels;
+#   - [MCNX-OPA-04]: there the scattering opacity also has the magnitude of an
+#     independent neutral-current estimate.
 # For each guard, the rejected parameter file must abort at CCTK_PARAMCHECK with
 # that guard's own error, and the identical file with one parameter flipped
 # must run. Interactions and emission with the table source are no longer
 # guarded, so they are checked by valid runs only: they consume the resident
-# tables, never absorb or emit a nu_x, report their range clamps and repeat
-# exactly ([MCNX-GPU-10], [MCNX-GPU-11], [MCNX-OPA-05]). Emission must also use
+# tables, scatter with a closing ledger ([MCNX-HYD-05]), never absorb or emit a
+# nu_x, report their range clamps and repeat exactly
+# ([MCNX-GPU-10], [MCNX-GPU-11], [MCNX-OPA-05]). Emission must also use
 # the table's own energy grid and leave cells below the tabulated densities
 # dark ([MCNX-PKT-03], [MCNX-OPA-06]).
 #
@@ -209,6 +212,27 @@ check_clamps() { # <name> <expected totals>
   echo "✓ $name: final table clamps are $totals"
 }
 
+# The table-mode scattering opacity must be large enough to matter, and the
+# ledger must close over the scattered momentum: five channels on the initial
+# leg and on each of the four steps. Gross momentum activity proves that the
+# closure had something to check.
+check_scattering_closes() { # <name>
+  local name="$1" log="$outdir/$1.log" scatterings passed active
+  scatterings=$(episode_total "$name" 'scattering events')
+  if [ "$scatterings" -lt 1 ]; then
+    echo "✗ $name: no scattering events"
+    return 1
+  fi
+  passed=$(grep -c 'MCNuX ledger closure .* PASS$' "$log")
+  active=$(sed -n 's/.*MCNuX ledger closure P_[xyz]: .*gross = \([^,]*\),.*/\1/p' "$log" |
+    awk '$1 + 0 > 0 { n++ } END { print n + 0 }')
+  if [ "$passed" -ne 25 ] || [ "$active" -lt 1 ]; then
+    echo "✗ $name: $passed ledger channels closed, $active momentum channels active (expected 25 and at least 1)"
+    return 1
+  fi
+  echo "✓ $name: $scatterings scattering events, ledger closed ($active active momentum channels)"
+}
+
 # Who was absorbed, from the final packet table. The row of an absorbed packet
 # is all zero; a live packet has pk_pt != 0 (column 10). Rows 2, 5 and 7
 # (column 3) are the nu_x of the "table" fixture in MCNuX/src/mcnux_geodesic.cxx.
@@ -368,7 +392,8 @@ if [ -r "$tables/wl-EOS-SFHo-15-25-50.h5" ] &&
        'MCNuX loaded EmAb table: load count 1, file opens 1, species count 2,' \
        'MCNuX loaded Iso table: load count 1, file opens 1, species count 2,' \
        'MCNuX uploaded baseline tables: upload count 1,' \
-       'MCNuX table residency parity at iteration 2: 8 packets, 18 points, 0 mismatches'
+       'MCNuX table residency parity at iteration 2: 8 packets, 18 points, 0 mismatches' \
+       'MCNuX table kappa_s magnitude: all species agree with the free-nucleon estimate'
   then
     for table in EOS EmAb Iso; do
       check_once table_load_ok "MCNuX loaded $table table:" || rc=1
@@ -387,6 +412,7 @@ if [ -r "$tables/wl-EOS-SFHo-15-25-50.h5" ] &&
       check_once "$smoke" "MCNuX loaded $table table:" || rc=1
     done
     check_once "$smoke" 'MCNuX uploaded baseline tables:' || rc=1
+    check_scattering_closes "$smoke" || rc=1
     check_absorbed_species "$smoke" || rc=1
     check_clamps "$smoke" 'E 0, rho 0, T 0, Ye 0' || rc=1
     check_repeatable "$smoke" || rc=1
@@ -450,7 +476,7 @@ else
 fi
 
 if [ "$rc" -eq 0 ]; then
-  echo "✓ gate paramcheck (MCNX-CTX-06, MCNX-GPU-10, fixture collision, MCNX-GPU-08, MCNX-GPU-09, MCNX-GPU-11, MCNX-PKT-03$skipped)"
+  echo "✓ gate paramcheck (MCNX-CTX-06, MCNX-GPU-10, fixture collision, MCNX-GPU-08, MCNX-GPU-09, MCNX-GPU-11, MCNX-OPA-04, MCNX-PKT-03$skipped)"
 else
   echo "✗ gate paramcheck failed — logs: $outdir/<parfile name>.log" >&2
 fi

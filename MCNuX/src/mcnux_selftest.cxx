@@ -393,7 +393,9 @@
 //                                                 bitwise, all species)
 // 187       tblres.parity.wli_kernels             [MCNX-OPA-01] (the same
 //                                                 values == WeakLibInterp
-//                                                 _Point kernels, bitwise)
+//                                                 _Point kernels, with the Iso
+//                                                 moment scaled to kappa_s;
+//                                                 bitwise)
 // 188..189  clamp.device.{inrange_zero,
 //                         exact_counts}           [MCNX-GPU-11] (per-axis
 //                                                 clamp counts of kernels,
@@ -417,6 +419,10 @@
 // 195       ledger.closure.packet_scale_leak      [MCNX-HYD-05] (a 2% imbalance
 //                                                 there fails on P^t and each
 //                                                 P_i)
+// 196..197  tblcoef.kappa_s.total_rate.{nue,
+//                           nuebar}             [MCNX-OPA-04] (kappa_s ==
+//                                                 4 pi E^2 Phi0, electron
+//                                                 types; machine tier)
 //
 // Tiers, per specs/README.md and the tolerance discussion in mcnux_units.hxx:
 //   * exact   — pass requires a measured error of identically 0 (KATs, the
@@ -625,6 +631,12 @@ void run_battery(Battery &b) {
   // packet momenta, through mcnux_srcterms.hxx: balanced passes, a 2%
   // imbalance fails on every momentum channel.
   append_ledger_packet_scale_rows(b);
+
+  // Rows 196..197 — the elastic-opacity normalization of
+  // specs/opacity-eos-evaluation.md [MCNX-OPA-04] through
+  // mcnux_table_coeffs.hxx: the electron-type kappa_s is 4 pi E^2 times the
+  // l = 0 Iso kernel moment, on the synthetic tables.
+  append_elastic_rate_rows(b);
 }
 
 // Size of the MCNuX::mcnux_selftest array as declared in interface.ccl.

@@ -158,8 +158,10 @@ AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE ParityValues parity_values(
 
 // The same quantities from the WeakLibInterp _Point kernels, called directly on
 // the reader's arrays. Deliberately restates the layout instead of using
-// host_table_views(), so that a mapping error there shows. Leaves eta at zero:
-// WeakLibInterp has no such quantity.
+// host_table_views(), so that a mapping error there shows. The Iso kernel
+// yields the moment Phi0; kappa_s is formed from it with elastic_opacity(), as
+// in the function under test, so a wrong normalization does not show here.
+// Leaves eta at zero: WeakLibInterp has no such quantity.
 ParityValues direct_kernel_values(const HostBaselineTables &tables,
                                   const ParityPoint &p);
 
@@ -172,9 +174,9 @@ static_assert(std::is_trivially_copyable<ParityPoints>::value &&
               "parity points and values must be trivially copyable (captured "
               "by value into, and staged out of, device kernels)");
 
-// At startup, while the host tables exist: check the parity points and rho_min
-// on them, and record the reference values that MCNuX_TableResidencyCheck
-// compares against.
+// At startup, while the host tables exist: check the parity points, rho_min
+// and the magnitude of kappa_s on them, and record the reference values that
+// MCNuX_TableResidencyCheck compares against.
 void record_parity_references(const HostBaselineTables &tables,
                               const BaselineTableViews &host);
 

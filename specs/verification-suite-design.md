@@ -378,10 +378,10 @@ names: benchmarks per [MCNX-VER-06]/[MCNX-VER-07]; `selftest:` legs of
 | [MCNX-TRP-08] | stats-diffusion (atom frequency; r̃ moments); interactions-fixedseed (causal cap) |
 | [MCNX-TRP-09] | interactions-fixedseed diffusion leg (two-leg position update); machine-tier f_free-limit identities |
 | [MCNX-TRP-10] | stats-diffusion (cos θ₂ distribution); machine-tier atom identity (cos θ₂ = 1) |
-| [MCNX-OPA-01] | selftest: kernel parity — MCNuX values vs directly-invoked WeakLibInterp `_Point` kernels, bitwise, all five families |
+| [MCNX-OPA-01] | selftest: kernel parity — MCNuX values vs directly-invoked WeakLibInterp `_Point` kernels, bitwise, all five families (for Iso, the kernel moment `Φ₀`, not `κ_s`) |
 | [MCNX-OPA-02] | selftest: Kelvin call-boundary fixtures at every family (incl. NES/Pair) |
 | [MCNX-OPA-03] | selftest: log10-ownership fixtures (raw vs pre-logged argument parity) |
-| [MCNX-OPA-04] | selftest: Kirchhoff-closure identity; stats-equilibration-explicit (spectrum → f_eq) |
+| [MCNX-OPA-04] | selftest: Kirchhoff-closure identity; selftest: elastic-opacity normalization (`κ_s = 4πE²Φ₀` to `1e-14`, electron types); gate: production-table `κ_s` magnitude check (within a factor 1.5 of the independent free-nucleon neutral-current estimate; skipped when the tables are absent); stats-equilibration-explicit (spectrum → f_eq) |
 | [MCNX-OPA-05] | selftest: νx mapping identities (zeros exact; ½-mean to `1e-14`) |
 | [MCNX-OPA-06] | selftest: range-policy fixtures (transparency floor, clamping, no-NaN, clamp counters) |
 | [MCNX-OPA-07] | selftest: inversion-protocol fixtures (`Error ≠ 0 ⇒ T = 0` surfaced; test-mode hard failure) |

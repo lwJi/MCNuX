@@ -283,7 +283,7 @@ ParityValues direct_kernel_values(const HostBaselineTables &tables,
         t.values.at(s).data());
   };
 
-  const auto kappa_s = [&](const char *species) {
+  const auto phi0 = [&](const char *species) { // not an opacity yet
     const wli::io::HostScatIsoTable &t = tables.iso;
     const auto axes = log10_axes(t.common);
     const std::vector<double> &Ys = t.common.axes[2].points;
@@ -317,11 +317,11 @@ ParityValues direct_kernel_values(const HostBaselineTables &tables,
   const char *const nuebar = "Electron Antineutrino";
   ParityValues r{};
   if (p.species == Species::NuX) { // [MCNX-OPA-05]
-    r.kappa_s = 0.5 * (kappa_s(nue) + kappa_s(nuebar));
+    r.kappa_s = elastic_opacity(p.E_MeV, 0.5 * (phi0(nue) + phi0(nuebar)));
   } else {
     const char *const species = p.species == Species::NuE ? nue : nuebar;
     r.kappa_a = kappa_a(species);
-    r.kappa_s = kappa_s(species);
+    r.kappa_s = elastic_opacity(p.E_MeV, phi0(species));
   }
   r.mu[0] = mu("Electron Chemical Potential");
   r.mu[1] = mu("Proton Chemical Potential");
@@ -369,6 +369,51 @@ void check_rho_min(const HostBaselineTables &tables,
                 rho_min);
 }
 
+// The magnitude of kappa_s against an estimate that uses no table. The parity
+// checks cannot see a wrong normalization, because both sides apply the same
+// one; the Iso dataset is a kernel moment although its Units string reads "Per
+// Centimeter" ([MCNX-OPA-04]).
+//
+// Estimate: neutral-current elastic scattering off free, non-degenerate
+// nucleons at rest, sum over N of n_N sigma_N with
+//   sigma_N = G_F^2 E^2 / (pi (hbar c)^4) (C_V^2 + 3 C_A^2),
+//   neutron: C_V = -1/2,                     C_A = -g_A/2,
+//   proton:  C_V = 1/2 - 2 sin^2(theta_W),   C_A = +g_A/2,
+// g_A = 1.26 and sin^2(theta_W) = 0.231. At E = 25 MeV that is sigma_n =
+// 1.52e-41 and sigma_p = 1.26e-41 cm^2; at rho = 1e12 g/cm^3 and Ye = 0.25,
+// n_n = 4.52e35 and n_p = 1.51e35 cm^-3. It is the same for all species.
+//
+// The factor 1.5 leaves room for nuclei, correlations and weak magnetism, but
+// not for a factor 2 or a missing 4 pi E^2 (7.9e3). It cannot tell the total
+// rate from the transport rate; self-test rows 90 and 196..197 pin that.
+void check_elastic_magnitude(const RangedTableCoefficients &table) {
+  constexpr double E_MeV = 25.0;
+  constexpr FluidState state{1.0e12, 5.0, 0.25};
+  constexpr double estimate = 8.75e-6; // cm^-1
+  constexpr double window = 1.5;
+
+  constexpr struct {
+    Species species;
+    const char *name;
+  } all[] = {{Species::NuE, "nu_e"},
+             {Species::NuEBar, "nu_e_bar"},
+             {Species::NuX, "nu_x"}};
+  for (const auto &s : all) {
+    const double kappa_s = table(s.species, E_MeV, state).kappa_s;
+    const double ratio = kappa_s / estimate;
+    CCTK_VINFO("MCNuX table kappa_s(%s) = %.17g cm^-1 at 25 MeV, %.4f of the "
+               "free-nucleon estimate",
+               s.name, kappa_s, ratio);
+    if (!(ratio >= 1.0 / window && ratio <= window)) // also catches NaN
+      CCTK_VERROR("MCNuX table kappa_s(%s) = %.17g cm^-1 is not within a "
+                  "factor %g of the free-nucleon estimate %g cm^-1 "
+                  "([MCNX-OPA-04])",
+                  s.name, kappa_s, window, estimate);
+  }
+  CCTK_VINFO("MCNuX table kappa_s magnitude: all species agree with the "
+             "free-nucleon estimate");
+}
+
 } // namespace
 
 bool same_coefficients(const ParityValues &a, const ParityValues &b) noexcept {
@@ -387,6 +432,8 @@ void record_parity_references(const HostBaselineTables &tables,
   check_rho_min(tables, host);
 
   const RangedTableCoefficients table{BaselineTableCoefficients{host}, nullptr};
+  check_elastic_magnitude(table);
+
   ParityReferences &ref = g_parity.emplace();
   ref.points = parity_points();
   for (int i = 0; i < num_parity_points; ++i) {

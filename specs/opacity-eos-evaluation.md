@@ -87,16 +87,16 @@ for kernel semantics; on interpretation conflicts its precedence rule (*table > 
   `wl-Op-SFHo-15-25-50-E40-EmAb.h5`, `wl-Op-SFHo-15-25-50-E40-Iso.h5`,
   `wl-Op-SFHo-15-25-50-E40-NES.h5`, `wl-Op-SFHo-15-25-50-E40-Pair.h5`,
   `wl-Op-SFHo-15-25-50-E40-Brem.h5`.
-- Thornado production precedent for the νx mapping (informational provenance recorded
-  from the design review; thornado is deliberately **outside** this corpus's five
-  validator-checked reference repositories, so these pointers are not validator-resolved
-  citations): heavy-lepton species receive exactly zero tabulated EmAb opacity (the
-  `iS <= iNuE_Bar` guard with `opEC = Zero` otherwise, thornado
-  `Modules/Opacities/NeutrinoOpacitiesComputationModule.F90`, ~lines 887–904); the two
-  Iso datasets are reused via a chirality map keyed on lepton-number sign
-  (`iC = nChirals - (LeptonNumber(iS)+1)/nChirals`, thornado
-  `Modules/TwoMoment/TwoMoment_NeutrinoMatterSolverModule.F90`, ~line 3419); equilibrium
-  distributions use μ_ν = 0 for heavy species (same opacities module, ~lines 195–199).
+- Thornado production precedent for the νx mapping and the Iso normalization (informational provenance
+  recorded from the design review; thornado is deliberately **outside** this corpus's five validator-checked
+  reference repositories, so these pointers are not validator-resolved citations): heavy-lepton species receive
+  exactly zero tabulated EmAb opacity (the `iS <= iNuE_Bar` guard with `opEC = Zero` otherwise, thornado
+  `Modules/Opacities/NeutrinoOpacitiesComputationModule.F90`, ~lines 887–904); the two Iso datasets are reused
+  via a chirality map keyed on lepton-number sign (`iC = nChirals - (LeptonNumber(iS)+1)/nChirals`, thornado
+  `Modules/TwoMoment/TwoMoment_NeutrinoMatterSolverModule.F90`, ~line 3419); equilibrium distributions use
+  μ_ν = 0 for heavy species (same opacities module, ~lines 195–199); the Iso dataset is read in units
+  1/(cm MeV²) (`UnitES`, same opacities module, lines 135 and 1510) and used as `4π E² (Φ₀ − Φ₁/3)` (same
+  solver module, lines 309 and 1792–1793; its 1-based moment 1 is `iMom = 0` here).
 
 | Pinned id | Informational gloss |
 |---|---|
@@ -112,7 +112,7 @@ evaluated at a fluid state and fluid-frame neutrino energy:
 | Symbol | Meaning | Units (microphysics system) |
 |---|---|---|
 | κ_a(s, E) | absorption opacity, species s, fluid-frame energy E | cm⁻¹ |
-| κ_s(s, E) | elastic (isoenergetic) scattering opacity | cm⁻¹ |
+| κ_s(s, E) | elastic (isoenergetic) scattering opacity, total rate | cm⁻¹ |
 | η(s, E) | spectral energy emissivity per unit volume (per single species, g = 1) | MeV cm⁻³ s⁻¹ MeV⁻¹ |
 
 Inputs: fluid state `(ρ, T, Yₑ)` with ρ in g/cm³, **T in MeV** (MCNuX-internal), Yₑ
@@ -138,7 +138,7 @@ reverse, C-order shape). Everything is stored `log10(value + OS)` and recovered
 | EOS evaluate | `EosInterpolateSingleVariable3DPoint` | (ρ, T, Yₑ) **raw** | g/cm³, **Kelvin**, — | **library** (logs ρ, T internally; Yₑ linear) |
 | EOS inversion | `ComputeTemperatureWith_{DEY,DPY,DSY}_{NoGuess,Guess}` | (ρ, X, Yₑ) raw, X = ε/P/s | g/cm³, X-dependent, — | library |
 | EmAb | `EmAbInterpolateSingleVariable4DPoint` | (LogE, LogD, LogT, Yₑ) | log10 of MeV, g/cm³, **Kelvin**; Yₑ raw | **caller (MCNuX)** |
-| Iso | Iso point kernel + `IsoOffset(iOp, iMom)` | (LogE, LogD, LogT, Yₑ) + moment index `iMom` | as EmAb; `iMom` raw int | caller |
+| Iso | Iso point kernel + `IsoOffset(iOp, iMom)` | (LogE, LogD, LogT, Yₑ) + moment index `iMom` | as EmAb; `iMom` raw int. Recovered value is the Legendre kernel moment Φ_l (l = `iMom`) in cm⁻¹ MeV⁻², **not** an opacity | caller |
 | NES/Pair | `NESPairInterpolateSingleVariable2D2DAlignedPoint` (+ `NESDetailedBalanceFillPoint`, `PairCrossingSymmetryFillPoint`) | (LogT, LogEta) + raw ints (iEp, iE, kernel) | log10 of **Kelvin**, dimensionless η_e = μ_e/(k_B T) | caller |
 | Brem | `BremInterpolateSingleVariable2D2DAlignedSummedPoint` | (LogD[3] effective densities, LogT) + raw ints (iEp, iE) | log10 of g/cm³, **Kelvin** | caller |
 
@@ -175,9 +175,9 @@ species; NES/Pair `(nEp, nE, nMom, nT, nEta) = (40, 40, 4, 81, 120)`; Brem
   WeakLibInterp `_Point` kernels of the five families exactly as tabulated above:
   argument order, zero-based integer indices, discrete (never-interpolated) energy and
   moment axes, per-dataset offsets, and Brem's `Alpha = [1, 1, 28/3]`
-  recovered-value weighting. MCNuX calls the WeakLibInterp kernels; it does **not**
-  reimplement the interpolation. For identical inputs and table data, every value MCNuX
-  uses equals the corresponding WeakLibInterp kernel output bitwise (exact tier).
+  recovered-value weighting. MCNuX calls the WeakLibInterp kernels; it does **not** reimplement the
+  interpolation. For identical inputs and table data, every kernel value MCNuX uses equals the corresponding
+  WeakLibInterp output bitwise (exact tier); for Iso that is Φ₀, from which [MCNX-OPA-04] assembles `κ_s`.
 
 - **[MCNX-OPA-02] Kelvin at every temperature argument.** Every temperature passed to
   any WeakLibInterp entry point — EOS evaluate, inversion, EmAb, Iso, NES/Pair, Brem —
@@ -195,7 +195,7 @@ species; NES/Pair `(nEp, nE, nMom, nT, nEta) = (40, 40, 4, 81, 120)`; Brem
 
   ```text
   κ_a(s, E)  =  EmAb(s; E, ρ, T, Yₑ)                        s ∈ {νe, ν̄e}     [cm⁻¹]
-  κ_s(s, E)  =  Iso(s; E, ρ, T, Yₑ; iMom = 0)               s ∈ {νe, ν̄e}     [cm⁻¹]
+  κ_s(s, E)  =  4π E² Φ₀(s; E, ρ, T, Yₑ)                    s ∈ {νe, ν̄e}     [cm⁻¹],  Φ₀ = Iso(s; E, ρ, T, Yₑ; iMom = 0) [cm⁻¹ MeV⁻²], E in MeV
   η(s, E)    =  c · κ_a(s, E) · f_eq(E; s) · 4π E³/(hc)³                       [MeV cm⁻³ s⁻¹ MeV⁻¹]
   ```
 
@@ -209,11 +209,11 @@ species; NES/Pair `(nEp, nE, nMom, nT, nEta) = (40, 40, 4, 81, 120)`; Brem
 
   where μ_e, μ_p, μ_n are the EOS table's `Electron Chemical Potential`,
   `Proton Chemical Potential`, and `Neutron Chemical Potential` datasets (MeV) evaluated
-  at the same (ρ, T, Yₑ), and the constants are `c = 2.99792458e10 cm/s` and
-  `hc = 1.239841984e-10 MeV cm` (see Open questions for the hc pin). The Iso moment
-  index is `iMom = 0` (the l = 0 Legendre coefficient — the total elastic rate,
-  matching the isotropic outgoing redraw of
-  [neutrino-matter-interactions](./neutrino-matter-interactions.md)); the l = 1 slice
+  at the same (ρ, T, Yₑ), and the constants are `c = 2.99792458e10 cm/s` and `hc = 1.239841984e-10 MeV cm`
+  (see Open questions for the hc pin). The Iso moment index is `iMom = 0`: the l = 0 Legendre kernel moment
+  Φ₀, not itself a rate. `4π E² Φ₀` is the total elastic rate, matching the isotropic outgoing redraw of
+  [neutrino-matter-interactions](./neutrino-matter-interactions.md) (see Open questions for the normalization);
+  the E in `E²` is the energy used for the lookup, i.e. the clamped value under [MCNX-OPA-06]. The l = 1 slice
   is not consumed by the baseline. The bin-integrated emissivity consumed by emission
   sampling is `η_b(s) = η(s, E_b) ΔE_b` with `E_b` the bin center and `ΔE_b` the bin
   width of the tabulated energy grid. NES, Pair, and Brem are **not** assembled into
@@ -229,9 +229,9 @@ species; NES/Pair `(nEp, nE, nMom, nT, nEta) = (40, 40, 4, 81, 120)`; Brem
   κ_s(νx, E) = ½ [κ_s(νe, E) + κ_s(ν̄e, E)]
   ```
 
-  The ½-mean is the exact lump-average of the production chirality map (two Iso
-  datasets keyed on lepton-number sign) over the 2ν + 2ν̄ heavy species that νx
-  aggregates. The degeneracy factor g = 4 enters **exactly once, at packet creation**
+  The ½-mean is the exact lump-average of the production chirality map (two Iso datasets keyed on lepton-number
+  sign) over the 2ν + 2ν̄ heavy species that νx aggregates. It averages the opacities `4π E² Φ₀`; averaging Φ₀ and
+  scaling once is equivalent to machine tier. The degeneracy factor g = 4 enters **exactly once, at packet creation**
   ([packet-representation-and-sampling](./packet-representation-and-sampling.md)) and
   **never in per-species transport coefficients** — the mapping above is per-species
   (g = 1) by construction. Tabulated νx emission is identically zero until the
@@ -247,10 +247,10 @@ species; NES/Pair `(nEp, nE, nMom, nT, nEta) = (40, 40, 4, 81, 120)`; Brem
     density), the cell is treated as transparent for the table source:
     `κ_a = κ_s = η = 0` for all species and energies. No table evaluation occurs.
   - **Clamping elsewhere:** for `ρ ≥ ρ_min`, the query coordinates (ρ, T, Yₑ, E, η_e as
-    applicable) are clamped into the tabulated axis ranges (component-wise, in the same
-    log/linear space the axis is stored in) before evaluation. No evaluated coordinate
-    ever lies outside its table axis range; no NaN from a WeakLibInterp kernel may
-    propagate into transport.
+    applicable) are clamped into the tabulated axis ranges (component-wise, in the same log/linear space the
+    axis is stored in) before evaluation. The clamped energy also enters the `E²` and `E³` prefactors of
+    [MCNX-OPA-04], not only the table lookup. No evaluated coordinate ever lies outside its table axis range;
+    no NaN from a WeakLibInterp kernel may propagate into transport.
   - **Diagnostics:** the implementation maintains per-axis clamp counters (a
     diagnostic, not a physics output) so silent saturation is observable.
 
@@ -286,21 +286,21 @@ species; NES/Pair `(nEp, nE, nMom, nT, nEta) = (40, 40, 4, 81, 120)`; Brem
 
 ## Verification
 
-- **Kernel-parity (exact tier).** For a pinned set of in-range sample points spanning
-  each family, the value MCNuX uses equals the directly-invoked WeakLibInterp `_Point`
-  kernel output bitwise. Host and device evaluations agree bitwise for identical inputs
-  (the WeakLibInterp `test_parallelfor_wrappers.cpp` pattern).
-- **Unit-boundary checks (machine tier, ~1e-14 relative).** The MeV→Kelvin conversion
-  at each call site reproduces `T[MeV] × 1.160451812e10`; `η_e` computed both as
-  `μ_e[MeV]/T[MeV]` and `μ_e/(k_B T[K])` agrees to machine tier.
-- **νx mapping identities (exact / machine tier).** `κ_a(νx, E) = 0` and `η(νx, E) = 0`
-  exactly; `κ_s(νx, E)` equals the ½-mean of the two evaluated electron-type values to
-  machine tier (`1e-14` relative) for every sample point.
-- **Kirchhoff consistency (machine tier + statistical).** At any in-range state,
-  `η(s, E) / κ_a(s, E) = c f_eq(E; s) 4πE³/(hc)³` holds to machine tier by
-  construction; the equilibration-box benchmark
-  ([verification-suite-design](./verification-suite-design.md)) verifies that the
-  assembled coefficients drive the packet spectrum to `f_eq` within the 4σ bar of
+- **Kernel-parity (exact tier).** For a pinned set of in-range sample points spanning each family, the value MCNuX
+  uses equals the directly-invoked WeakLibInterp `_Point` kernel output bitwise (for Iso: Φ₀, or `κ_s` with the same
+  prefactor applied to both sides). Host and device evaluations agree bitwise for identical inputs (the
+  WeakLibInterp `test_parallelfor_wrappers.cpp` pattern).
+- **Unit-boundary checks (machine tier, ~1e-14 relative).** The MeV→Kelvin conversion at each call site reproduces
+  `T[MeV] × 1.160451812e10`; `η_e` as `μ_e[MeV]/T[MeV]` and as `μ_e/(k_B T[K])` agrees to machine tier.
+- **νx mapping identities (exact / machine tier).** `κ_a(νx, E) = 0` and `η(νx, E) = 0` exactly; `κ_s(νx, E)` equals
+  the ½-mean of the two electron-type `κ_s = 4π E² Φ₀` to machine tier (`1e-14` relative) for every sample point.
+- **Elastic-opacity normalization (machine tier + magnitude).** `κ_s = 4π E² Φ₀` to `1e-14` relative for νe and ν̄e.
+  With production tables available, `κ_s` of every species is within a factor 1.5 of an independent free-nucleon
+  neutral-current estimate: 8.75e-6 cm⁻¹ at ρ = 1e12 g/cm³, T = 5 MeV, Yₑ = 0.25, E = 25 MeV.
+- **Kirchhoff consistency (machine tier + statistical).** At any in-range state, `η(s, E) / κ_a(s, E) =
+  c f_eq(E; s) 4πE³/(hc)³` holds to machine tier by construction; the equilibration-box benchmark
+  ([verification-suite-design](./verification-suite-design.md)) verifies that the assembled coefficients drive the
+  packet spectrum to `f_eq` within the 4σ bar of
   [rng-and-statistical-acceptance](./rng-and-statistical-acceptance.md).
 - **Range-policy unit checks (exact).** Queries with `ρ < ρ_min` return exactly zero
   coefficients and touch no table; queries just outside any other axis bound return
@@ -376,3 +376,13 @@ matrix.
   avoids edge-cell extrapolation into near-vacuum, where log-space extrapolation is
   least trustworthy. Benchmarks that need opacity in low-density regions use the
   analytic mode.
+- **Assumption: Iso normalization (total rate; owner decision pending).** The moment
+  units (cm⁻¹ MeV⁻²) and the `4π E²` prefactor of [MCNX-OPA-04] follow thornado's use of
+  the same dataset, which implies a kernel `Φ₀ + Φ₁ cos θ` with no extra factor 2 or
+  (2l+1)/2. The table generator is not available to confirm this, and the file's own
+  Units string ("Per Centimeter") contradicts it and is treated as misleading. The
+  magnitude check under Verification is the arbiter: a ratio near 2 or 0.5 means this
+  assumption is wrong and must be resolved here, not tuned in code. The total rate is the
+  default pending an owner decision; the alternative is the transport form
+  `4π E² (Φ₀ − Φ₁/3)`. An isotropic redraw at the total rate neglects the Φ₁ anisotropy;
+  the magnitude check is too coarse to distinguish the two forms.

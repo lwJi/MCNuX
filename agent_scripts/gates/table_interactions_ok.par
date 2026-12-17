@@ -2,8 +2,10 @@
 # table source ([MCNX-GPU-10], [MCNX-INT-05]).
 #
 # Eight packets of all three species, 10-50 MeV, in a fluid inside the table
-# axes: the run must load and upload the tables once, absorb at least one
-# packet but never a nu_x, and clamp nothing. It is driven twice by
+# axes: the run must load and upload the tables once, scatter at least once,
+# absorb at least one packet but never a nu_x, and clamp nothing. The ledger
+# closure ([MCNX-HYD-05]) audits the deposits of these events in every step and
+# aborts the run if a channel does not close. It is driven twice by
 # agent_scripts/gate_paramcheck.sh, which also compares the output of the two
 # runs. It needs the production tables and about 2 GB of memory. It is not a
 # regression test because CI has no tables.
@@ -33,6 +35,7 @@ MCNuX::enable_emission = no
 MCNuX::trapped_scheme = "explicit"
 MCNuX::rng_seed = 1296518744
 MCNuX::test_clamp_diag = yes
+MCNuX::test_ledger_closure = yes
 MCNuX::test_synthetic_packets = yes
 MCNuX::synthetic_packet_fixture = "table"
 
