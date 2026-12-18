@@ -532,11 +532,11 @@ static_assert(max_packet_count == double((std::int64_t{1} << 39) - 3) &&
                   !packet_count_acceptable(max_packet_count + 1.0) &&
                   !packet_count_acceptable(-1.0) &&
                   !packet_count_acceptable(
-                      std::numeric_limits<double>::infinity()) &&
-                  !packet_count_acceptable(
-                      std::numeric_limits<double>::quiet_NaN()),
+                      std::numeric_limits<double>::infinity()),
               "[MCNX-PKT-02] only counts inside the particle-id space may "
               "reach the integer cast of emission_count");
+// The NaN case is checked at run time (selftest row 118): nvcc does not
+// evaluate a comparison with NaN in a constant expression.
 static_assert(bin_center_energy(10.5, 12.5) == 11.5,
               "[MCNX-PKT-03] packet energy is the bin center "
               "0.5 (E_lo + E_hi), exact");

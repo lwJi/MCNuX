@@ -165,7 +165,8 @@
 //                                                 plus one iff u < frac,
 //                                                 strict <, both branches +
 //                                                 u = 0 and integer edges,
-//                                                 exact)
+//                                                 exact; a NaN count is not
+//                                                 acceptable)
 // 119       emission.count.g4_single_entry        [MCNX-PKT-02] (g = (1,1,4)
 //                                                 at its single point of
 //                                                 entry: nu_x = 4x nu_e,
