@@ -65,20 +65,29 @@ BOOLEAN test_synthetic_packets "Seed the deterministic synthetic packet fixture 
 {
 } "no"
 
-# Which deterministic seed set MCNuX_SeedSyntheticPackets writes (both are
+# Which deterministic seed set MCNuX_SeedSyntheticPackets writes (all are
 # 8-row function-local tables in mcnux_geodesic.cxx, sized to the
 # MCNuX::mcnux_packet_diag table): "minkowski" is the flat-spacetime set of
 # the `minkowski-freestream` benchmark (|x^i| <= 0.25, six axis directions
 # plus two oblique); "schwarzschild" is the curved-background set of the
 # `schwarzschild-pt` drift/convergence legs (isotropic r in [6, 10] M,
-# dominant outgoing-radial momenta). Ignored unless test_synthetic_packets =
-# yes. STEERABLE=NEVER: the seed set is written once at initial time and
-# golden data depends on it.
+# dominant outgoing-radial momenta); "table" is the set of the table-source
+# runs of agent_scripts/gate_paramcheck.sh (the "minkowski" positions, all
+# three species, 10-50 MeV, inside the weaklib energy axis); "outer faces" is
+# the set of the `escape-episodes` benchmark (packets next to and bitwise on
+# the faces of the [-1, 1]^3 domain, all three species); "box face" is the set
+# of the `ghost-fold-driver-*` benchmarks (packets next to and on the plane
+# x = 0, where their domain splits into two boxes). Ignored unless
+# test_synthetic_packets = yes. STEERABLE=NEVER: the seed set is written once
+# at initial time and golden data depends on it.
 
 KEYWORD synthetic_packet_fixture "Deterministic seed set of the synthetic packet fixture" STEERABLE=NEVER
 {
   "minkowski"     :: "eight flat-spacetime packets inside |x^i| <= 0.25 (`minkowski-freestream`)"
   "schwarzschild" :: "eight outgoing packets at isotropic r in [6, 10] M (`schwarzschild-pt` legs)"
+  "table"         :: "eight 10-50 MeV packets of all three species inside |x^i| <= 0.25 (table-source gate runs)"
+  "outer faces"   :: "eight packets next to and on the faces of [-1, 1]^3 (`escape-episodes`)"
+  "box face"      :: "eight packets next to and on the plane x = 0 (`ghost-fold-driver-*`)"
 } "minkowski"
 
 # Fluid-gather diagnostic switch of specs/neutrino-matter-interactions.md
@@ -112,6 +121,40 @@ KEYWORD opacity_source "Transport-coefficient source (specs/opacity-eos-evaluati
   "table"    :: "production weaklib tables"
   "analytic" :: "per-species gray Kirchhoff-form coefficients"
 } "table"
+
+# The three baseline weaklib tables of specs/particle-container-and-gpu.md
+# [MCNX-GPU-08]. Required, with no default and no fallback, when
+# opacity_source = "table" and a consumer is on (enable_emission,
+# enable_interactions, or test_table_load below); ignored otherwise. They are
+# read once, at CCTK_PARAMCHECK, by MCNuX_LoadTables; a missing, unreadable or
+# structurally malformed file aborts the run there. The production set is
+# named in the descriptions; any file of the same structure is accepted.
+
+STRING eos_table_path "Path of the weaklib EOS table (production file: wl-EOS-SFHo-15-25-50.h5)" STEERABLE=NEVER
+{
+  ".*" :: "path of an HDF5 file; empty means not set"
+} ""
+
+STRING emab_table_path "Path of the weaklib emission/absorption opacity table (production file: wl-Op-SFHo-15-25-50-E40-EmAb.h5)" STEERABLE=NEVER
+{
+  ".*" :: "path of an HDF5 file; empty means not set"
+} ""
+
+STRING iso_table_path "Path of the weaklib isoenergetic-scattering opacity table (production file: wl-Op-SFHo-15-25-50-E40-Iso.h5)" STEERABLE=NEVER
+{
+  ".*" :: "path of an HDF5 file; empty means not set"
+} ""
+
+# Fixture of agent_scripts/gate_paramcheck.sh: loads the tables and uploads
+# them to the device ([MCNX-GPU-09]) with no consumer on. Together with
+# test_synthetic_packets it also checks, every step, that table coefficients
+# evaluated in packet kernels are bitwise equal to host references. Effective
+# only with opacity_source = "table"; it relaxes none of the table guards in
+# MCNuX_ParamCheck.
+
+BOOLEAN test_table_load "Load and upload the weaklib tables even if no transport operator consumes them" STEERABLE=NEVER
+{
+} "no"
 
 # Analytic-mode coefficients, per species, indexed in the binding species
 # order of specs/conventions-and-units.md:110-114: [0] = nu_e, [1] = nu_e_bar,
@@ -147,7 +190,12 @@ CCTK_REAL eta_scale[3] "Analytic-mode emissivity scale eta_scale per species [di
 # E_p, splitting, or rouletting would be a spec change). The spec pins no
 # default; 10 MeV is a typical supernova-neutrino energy scale. STEERABLE=
 # NEVER: the emission loop captures it once at startup, and mid-run changes
-# would alter realized packet counts and golden data.
+# would alter realized packet counts and golden data. With
+# opacity_source = "table" the default is far too small: the count law takes the
+# physical cell volume and time step, and real emissivities need E_p of order
+# 1e50 MeV for a few packets per step on a small code-unit box
+# (agent_scripts/gates/table_emission_ok.par). An expected count beyond the
+# particle-id space aborts the run with a message naming E_p.
 
 CCTK_REAL E_p "Target packet fluid-frame energy [MeV] (specs/packet-representation-and-sampling.md [MCNX-PKT-02])" STEERABLE=NEVER
 {
@@ -162,9 +210,10 @@ CCTK_REAL E_p "Target packet fluid-frame energy [MeV] (specs/packet-representati
 # emission ledger deltas into the source-term variables. Off by default —
 # every pre-existing benchmark runs without the production population — and
 # STEERABLE=NEVER, because the routine's scheduling is decided from it at
-# startup. MCNuX_ParamCheck forbids it together with
-# opacity_source = "table" (no table-residency layer yet) and with
-# test_synthetic_packets (fixture ids would collide with production ids).
+# startup. Works with either opacity_source; the energy bins are those of the
+# EmAb table with "table" (no nu_x emission, [MCNX-OPA-05]), and a fixed
+# two-bin fixture grid with "analytic". MCNuX_ParamCheck forbids it together
+# with test_synthetic_packets (fixture ids would collide with production ids).
 
 BOOLEAN enable_emission "Run the production emission/creation loop each transport step" STEERABLE=NEVER
 {
@@ -181,9 +230,8 @@ BOOLEAN enable_emission "Run the production emission/creation loop each transpor
 # decay), and every event's momentum/lepton exchange deposited into the
 # source-term variables.
 # Off by default and STEERABLE=NEVER, because the routine's scheduling is
-# decided from it at startup. MCNuX_ParamCheck forbids it together with
-# opacity_source = "table" (no table-residency layer yet); it IS compatible
-# with test_synthetic_packets (the fixture is the test population of the
+# decided from it at startup. Works with either opacity_source, and with
+# test_synthetic_packets (the fixture is the test population of the
 # `interactions-fixedseed` and `absorb-smoke` benchmarks).
 
 BOOLEAN enable_interactions "Run the sampling-episode driver (interaction competition + elastic scattering) each transport step" STEERABLE=NEVER
@@ -201,9 +249,8 @@ BOOLEAN enable_interactions "Run the sampling-episode driver (interaction compet
 # tallies remain the actual packet events. alpha per (cell, species, energy
 # bin) comes from the [MCNX-TRP-04] selection rule (trp_xi below) unless
 # trp_alpha_fixed overrides it. STEERABLE=NEVER: the drivers capture the
-# scheme once at startup (TrpParams of mcnux_trp.hxx). MCNuX_ParamCheck
-# forbids "relabeled" with opacity_source = "table" (no table-residency
-# layer exists, the enable_emission/enable_interactions precedent).
+# scheme once at startup (TrpParams of mcnux_trp.hxx). Both schemes work with
+# either opacity_source.
 
 KEYWORD trapped_scheme "Trapped-regime treatment (specs/trapped-regime-treatment.md [MCNX-TRP-01/02])" STEERABLE=NEVER
 {
@@ -242,6 +289,15 @@ CCTK_REAL trp_alpha_fixed "Fixed-alpha override of the [MCNX-TRP-04] selection r
   (0:1] :: "fixed retained-fraction alpha (2021 convention, [MCNX-TRP-03])"
 } -1.0
 
+# Per-cell check of the selection rule (the `trp-alpha-select` benchmark):
+# writes MCNuX::mcnux_trp_alpha_diag (interface.ccl) every step. Needs
+# trapped_scheme = "relabeled" without a fixed alpha (MCNuX_ParamCheck).
+# STEERABLE=NEVER: the routine's scheduling is decided from it at startup.
+
+BOOLEAN test_trp_alpha_diag "Check the alpha-selection rule in every cell and write the result every step ([MCNX-TRP-04])" STEERABLE=NEVER
+{
+} "no"
+
 # Runtime id-contract check of specs/particle-container-and-gpu.md
 # [MCNX-GPU-04] (the `absorb-smoke` benchmark): MCNuX::test_id_contract =
 # yes schedules MCNuX_IdContractCheck once per transport step after the
@@ -264,8 +320,9 @@ BOOLEAN test_id_contract "Assert the [MCNX-GPU-04] packet id contract (uniquenes
 # transport step (plus an AT initial zero-baseline leg), mirroring the
 # run-cumulative per-species escape tallies (packet count, number Sum N,
 # energy Sum N p^t) into the table for golden output. The escape
-# detection/tally/removal at the geodesic-push and episode-driver
-# Redistribute sites is ALWAYS ON (binding correctness, not scaffolding) —
+# detection/tally/removal at the geodesic-push, episode-driver, and
+# creation-step remainder (MCNuX_Emission) sites is ALWAYS ON (binding
+# correctness, not scaffolding) —
 # this switch gates only the diagnostic surface. Off by default —
 # verification scaffolding — and STEERABLE=NEVER, because the table's
 # storage and the routine's scheduling are decided from it at startup.
@@ -274,11 +331,31 @@ BOOLEAN test_escape_tallies "Mirror the run-cumulative per-species escape tallie
 {
 } "no"
 
+# Table-range clamp counters of specs/particle-container-and-gpu.md
+# [MCNX-GPU-11] (the `clamp-diag` benchmark). test_clamp_diag = yes reports the
+# run totals per axis, once per transport step, in MCNuX::mcnux_clamp_diag and
+# in the log; the counting itself does not depend on it. test_clamp_fixture =
+# yes adds known counts, from table evaluations at pinned states on synthetic
+# tables. They are separate so that a run on real tables can report its clamps
+# without the fixture's. STEERABLE=NEVER: both decide scheduling at startup.
+
+BOOLEAN test_clamp_diag "Report the run-cumulative table-range clamp counts in the clamp diagnostic table" STEERABLE=NEVER
+{
+} "no"
+
+BOOLEAN test_clamp_fixture "Evaluate synthetic tables at pinned states with known clamp counts in every transport step" STEERABLE=NEVER
+{
+} "no"
+
 # Emission diagnostic switch (the `emit-smoke` benchmark): MCNuX::
 # test_emission = yes schedules MCNuX_EmissionDiag after MCNuX_Emission,
-# mirroring the created packet population into the MCNuX::mcnux_packet_diag
-# table (row = packet id - 1; the table's declared SIZE bounds the total
-# emitted count, enforced by a hard error). Off by default — verification
+# mirroring the created packet population, as it stands at the end of the step,
+# into the MCNuX::mcnux_packet_diag and mcnux_emission_diag tables, and every
+# packet's state at creation into MCNuX::mcnux_creation_diag
+# (row = packet id - 1; the tables' declared SIZE bounds the total
+# emitted count, enforced by a hard error). It also logs every created packet's
+# species, energy bin, energy and weight and, with the table source, the EmAb
+# energy nodes. Off by default — verification
 # scaffolding — and STEERABLE=NEVER (storage and scheduling decided at
 # startup). Meaningful only together with enable_emission.
 

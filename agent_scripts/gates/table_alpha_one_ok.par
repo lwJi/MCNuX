@@ -1,0 +1,85 @@
+# Non-harness gate parfile: the explicit run of table_emission_ok.par with the
+# relabeled trapped scheme at a fixed alpha of 1 ([MCNX-TRP-05]).
+#
+# At alpha = 1 the relabeling is the identity, so this run must reproduce
+# table_emission_ok.par exactly: same files, same episode, emission and clamp
+# lines. That run has both scattering and absorption events, so the comparison
+# covers the event law as well as the count law.
+#
+# This file and table_emission_ok.par must stay identical except for
+# MCNuX::trapped_scheme, MCNuX::trp_alpha_fixed and IO::out_dir.
+# agent_scripts/gate_paramcheck.sh checks that and drives both runs.
+
+# ODESolvers and TestMCNuX supply the initial data (metric, fluid) that the
+# transport step reads.
+ActiveThorns = "
+    CarpetX
+    IOUtil
+    ODESolvers
+    ADMBaseX
+    HydroBaseX
+    MCNuX
+    TestMCNuX
+"
+
+Cactus::presync_mode = "mixed-error"
+
+Cactus::cctk_itlast = 2
+
+# The consumers under test. test_table_load stays off: a consumer must trigger
+# the load on its own.
+MCNuX::opacity_source = "table"
+MCNuX::enable_emission = yes
+MCNuX::enable_interactions = yes
+MCNuX::trapped_scheme = "relabeled"
+MCNuX::trp_alpha_fixed = 1.0
+MCNuX::rng_seed = 1296518744
+MCNuX::test_clamp_diag = yes
+MCNuX::test_synthetic_packets = no
+MCNuX::test_emission = yes
+
+# The diagnostic tables hold 8 packets for the whole run, so E_p sets the count:
+# at 1e49 MeV each step creates about 60 packets, at 4e50 the two steps create 3
+# each, at pairwise different positions and in several energy bins.
+MCNuX::E_p = 4.0e50
+
+# Flat background. Fluid at rest: a sphere inside the table axes, holding 32 of
+# the 512 cell centers, in an ambient medium below the lowest tabulated density
+# (about 1660.5 g/cm^3), which must be transparent. The ambient T and Ye are in
+# range, so without that floor the ambient cells would clamp rho only.
+ADMBaseX::initial_data = "Cartesian Minkowski"
+ADMBaseX::initial_lapse = "one"
+ADMBaseX::initial_shift = "zero"
+HydroBaseX::initial_hydro = "uniform sphere"
+TestMCNuX::rho0 = 1.0e12
+TestMCNuX::T0 = 5.0
+TestMCNuX::Ye0 = 0.25
+TestMCNuX::sphere_radius = 0.5
+TestMCNuX::rho_amb = 1.0e3
+TestMCNuX::T_amb = 5.0
+TestMCNuX::Ye_amb = 0.25
+
+CarpetX::ncells_x = 8
+CarpetX::ncells_y = 8
+CarpetX::ncells_z = 8
+
+IO::parfile_write = no
+CarpetX::out_metadata = no
+CarpetX::out_performance = no
+
+# Compared with the explicit run. The path is relative to $CACTUSX, where the
+# gate starts the executable.
+IO::out_dir = "GATE/mcnux/table_alpha_one_ok"
+IO::out_every = 1
+IO::out_fileinfo = "axis labels"
+CarpetX::out_tsv_vars = "
+    MCNuX::mcnux_packet_diag
+    MCNuX::mcnux_emission_diag
+    MCNuX::mcnux_creation_diag
+    MCNuX::rad_force
+    MCNuX::lepton_source
+"
+
+MCNuX::eos_table_path = $ENV{HOME} + "/Datas/wl_tables/use_for_production/wl-EOS-SFHo-15-25-50.h5"
+MCNuX::emab_table_path = $ENV{HOME} + "/Datas/wl_tables/use_for_production/wl-Op-SFHo-15-25-50-E40-EmAb.h5"
+MCNuX::iso_table_path = $ENV{HOME} + "/Datas/wl_tables/use_for_production/wl-Op-SFHo-15-25-50-E40-Iso.h5"

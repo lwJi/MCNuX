@@ -31,6 +31,10 @@
 //     geodesic_step, which re-gathers per stage as [MCNX-GEO-03] requires).
 //   * Ties resolve to scattering (structural inside compete_episode).
 //
+// The episodes of a packet end where it leaves the outer domain
+// ([MCNX-GPU-05]): it is tallied as an escape there and takes part in no
+// event, and makes no deposit, in the ghost cells behind the face.
+//
 // Absorption ([MCNX-INT-03]): an Absorb outcome deposits the packet's FULL
 // content (absorption_delta — no weight decay, the packet dies whole) and
 // removes the packet: make_invalid clears the idcpu validity bit and the
@@ -47,6 +51,8 @@
 
 #include "mcnux_gather.hxx" // includes <carpetx.hxx>
 
+#include "mcnux_advance.hxx"
+#include "mcnux_clamp.hxx"
 #include "mcnux_coefficients.hxx"
 #include "mcnux_deposit.hxx"
 #include "mcnux_emission.hxx" // packet_rng_key
@@ -62,6 +68,7 @@
 #include "mcnux_stats_scatterbox.hxx"
 #include "mcnux_stats_writer.hxx"
 #include "mcnux_table_range.hxx"
+#include "mcnux_table_residency.hxx"
 #include "mcnux_tetrad.hxx"
 #include "mcnux_trp.hxx"
 #include "mcnux_units.hxx"
@@ -89,12 +96,6 @@ namespace {
 // own their accumulators independently).
 LedgerAudit g_interaction_audit{};
 
-// Defensive per-packet episode cap. Unreachable safety net: dt_rem strictly
-// decreases across episodes except on a dt = 0 CellExit (a packet bitwise ON
-// a cell face moving toward it — measure-zero off contrived fixtures), and
-// the cap turns even that into a plain break instead of a device-side hang.
-constexpr int max_episodes_per_step = 10000;
-
 // Run-cumulative absorption-event count (the escape_run_tally() mechanism:
 // per-step += at the audit fold below, never reset). Consumer:
 // MCNuX_StatsBeam's exact count-closure row — with a single-species
@@ -114,25 +115,51 @@ double g_scatterbox_run[scatterbox_num_slots] = {};
 
 LedgerAudit &interaction_step_audit() { return g_interaction_audit; }
 
+void fold_episode_audit(const amrex::Gpu::DeviceVector<double> &audit_dev,
+                        const char *const who) {
+  std::vector<double> a(episode_audit_num_slots, 0.0);
+  amrex::Gpu::copy(amrex::Gpu::deviceToHost, audit_dev.begin(), audit_dev.end(),
+                   a.begin());
+  interaction_step_audit().accumulate(
+      LedgerAudit{LedgerDelta{a[0], a[1], a[2], a[3], a[4]},
+                  LedgerDelta{a[5], a[6], a[7], a[8], a[9]}});
+  g_absorbed_run_count += a[13]; // run-cumulative (stats-beam)
+
+  CCTK_VINFO("MCNuX episode %s: %ld episodes, %ld scattering events, "
+             "%ld absorption events, max %ld episodes/packet (cap %d)",
+             who, long(a[11]), long(a[10]), long(a[13]), long(a[12]),
+             max_episodes_per_step);
+
+  if (a[14] != 0.0)
+    CCTK_VERROR("MCNuX episode %s: %ld table evaluations returned a "
+                "coefficient that is not finite ([MCNX-INT-05])",
+                who, long(a[14]));
+}
+
 extern "C" void MCNuX_EpisodeDriver(CCTK_ARGUMENTS) {
   DECLARE_CCTK_ARGUMENTS_MCNuX_EpisodeDriver;
   DECLARE_CCTK_PARAMETERS;
 
 
-  // Captured once per step, host side (the mcnux_emission.cxx shape). The
-  // table slot is a RangedTableCoefficients with default (null) views —
-  // safe because MCNuX_ParamCheck forbids enable_interactions with
-  // opacity_source = "table", so the Analytic branch of
-  // evaluate_coefficients never invokes it; its clamp counters stay null
-  // (host counters are not device-safe). [MCNX-INT-05]: the single narrow
-  // evaluate_coefficients expression below is where the trapped-regime
-  // relabeling of mcnux_trp.hxx substitutes (event-sampling law only,
-  // [MCNX-TRP-02]) when trapped_scheme = "relabeled"; with the default
-  // explicit scheme the sampling expressions are byte-for-byte the baseline.
+  // Captured once per step, host side (the mcnux_emission.cxx shape).
+  // [MCNX-INT-05]: the single narrow evaluate_coefficients expression of
+  // EpisodeAdvance (mcnux_advance.hxx) is where the trapped-regime relabeling
+  // of mcnux_trp.hxx substitutes (event-sampling law only, [MCNX-TRP-02])
+  // when trapped_scheme = "relabeled"; with the default explicit scheme the
+  // sampling expressions are byte-for-byte the baseline.
   const CoefficientSource src = selected_coefficient_source();
   const AnalyticOpacityParams ap = analytic_params_from_parameters();
   const TrpParams trp = trp_params_from_parameters();
-  const RangedTableCoefficients table_eval{};
+
+  // With the table source, the run's resident tables, counting range clamps
+  // into one buffer for the whole step ([MCNX-GPU-09], [MCNX-GPU-11]). With
+  // the analytic source nothing is resident, and evaluate_coefficients never
+  // invokes the table slot, so it keeps its null views.
+  const bool table_mode = src == CoefficientSource::Table;
+  amrex::Gpu::DeviceVector<ClampCounters> clamps(1, ClampCounters{});
+  const RangedTableCoefficients table_eval =
+      table_mode ? resident_table_coefficients(clamps.data())
+                 : RangedTableCoefficients{};
 
   const std::uint64_t S = static_cast<std::uint64_t>(rng_seed);
   const double dt_step = cctk_delta_time; // coordinate, code units
@@ -141,14 +168,12 @@ extern "C" void MCNuX_EpisodeDriver(CCTK_ARGUMENTS) {
   const HydroGroups hgroups = hydro_groups();
   const SourceGroups sgroups = source_groups();
 
-  // Per-step event-side audit ([MCNX-HYD-05]): 10 device accumulator slots
-  // (net dPt..dL; gross |dPt|..|dL| — shared by the scattering AND
-  // absorption channels, correct per the per-cell episode framing) plus
-  // four counters for the log line (scattering events, episodes, max
-  // episodes of any one packet — the near-cap observable — and absorption
-  // events). Step-reset here.
+  // Per-step event-side audit ([MCNX-HYD-05]; slot layout at
+  // episode_audit_num_slots, mcnux_advance.hxx). This driver is the ONLY
+  // routine that resets interaction_step_audit(): the creation-step remainder
+  // pass of MCNuX_Emission runs later in the step and accumulates into it.
   interaction_step_audit() = LedgerAudit{};
-  amrex::Gpu::DeviceVector<double> audit_dev(14, 0.0);
+  amrex::Gpu::DeviceVector<double> audit_dev(episode_audit_num_slots, 0.0);
   double *const audit_ptr = audit_dev.data();
 
   // ONE step-scoped escape buffer shared by every tile's kernel
@@ -205,310 +230,31 @@ extern "C" void MCNuX_EpisodeDriver(CCTK_ARGUMENTS) {
     const amrex::Geometry &geom = CarpetX::geometry(level);
     const double dV = geom.CellSize(0) * geom.CellSize(1) * geom.CellSize(2);
 
+    // The per-packet episode loop is the shared EpisodeAdvance of
+    // mcnux_advance.hxx; every pre-existing packet's time budget is the full
+    // step.
+    const EpisodeAdvance advance{mgather,  fgather, views,     src,
+                                 ap,       trp,     table_eval, S,
+                                 dV,       dt_step, trp_dt_c,  audit_ptr,
+                                 esc_ptr,  sb_ptr};
     amrex::ParallelFor(np, [=] AMREX_GPU_DEVICE(long ip) noexcept {
-      double x[3] = {ptd.rdata(PIdx::x)[ip], ptd.rdata(PIdx::y)[ip],
-                     ptd.rdata(PIdx::z)[ip]};
-      double p[3] = {ptd.rdata(PIdx::px)[ip], ptd.rdata(PIdx::py)[ip],
-                     ptd.rdata(PIdx::pz)[ip]};
-      const double N = ptd.rdata(PIdx::w)[ip]; // weight: NEVER changed here
-      const Species s =
-          static_cast<Species>(ptd.idata(IntIdx::species)[ip]);
-      // The per-packet draw key: the REPACKED logical key of packet_rng_key
-      // (bit 63 provably clear), NEVER the raw idcpu word (the
-      // mcnux_emission.hxx rationale).
-      const std::uint64_t q = packet_rng_key(
-          std::uint64_t(amrex::particle_impl::unpack_id(ptd.m_idcpu[ip])),
-          std::uint64_t(amrex::particle_impl::unpack_cpu(ptd.m_idcpu[ip])));
-
-      double dt_rem = dt_step;
-      // Last-in-domain position anchor of the escape energy tally
-      // (mcnux_escape.hxx convention): refreshed at every episode start
-      // while the packet is still inside the domain, so an escaping
-      // packet's p^t is evaluated on a metric gather that never leaves
-      // the domain.
-      double x_last_inside[3] = {x[0], x[1], x[2]};
-      // Loop-local per-packet scattering-event counter of the
-      // stats-scatterbox benchmark (a plain register, no per-packet storage
-      // and no new counter surface; integer-only on the default path).
-      int n_scat = 0;
-      int it = 0;
-      for (; it < max_episodes_per_step && dt_rem > 0.0; ++it) {
-        if (!outside_domain(x, mgather.prob_lo, mgather.prob_hi)) {
-          x_last_inside[0] = x[0];
-          x_last_inside[1] = x[1];
-          x_last_inside[2] = x[2];
-        }
-        // (1) [MCNX-INT-06]: e increments by 1 at EVERY episode start
-        // (step start, post-scatter, cell crossing; creation left e = 0,
-        // so the first episode uses e = 1).
-        const std::uint32_t e = static_cast<std::uint32_t>(
-            ++ptd.idata(IntIdx::event_counter)[ip]);
-
-        // (2) Freeze the episode kinematics at the current position:
-        // metric snapshot, null-closure p^t, coordinate velocity,
-        // containing cell, fluid state, Valencia u^mu, fluid-frame energy
-        // nu (all held fixed below). The geodesic RHS supplies the FROZEN
-        // dx^i/dt of the cell-exit bound ([MCNX-GEO-01]; its pt member is
-        // the same closure as pt_up).
-        const MetricSnapshot ms = mgather(x[0], x[1], x[2]);
-        const InverseSpatialMetric gu = spatial_metric_inverse(ms.g);
-        const double pt_up = p_t_closure(p[0], p[1], p[2], gu, ms.alpha);
-        const GeodesicRhs rhs = geodesic_rhs(ms, p);
-
-        // Episode cell: the half-open anchor of CellFluidGather, with a
-        // direction-aware entry adjustment. Two roundoff configurations of
-        // the bare anchor cannot make progress or even move backwards:
-        // (a) a packet BITWISE on its cell's lower face moving toward -d is
-        // ENTERING the lower neighbor, but the anchor re-assigns it to the
-        // cell it just left, whose exit time along -d is exactly 0 — an
-        // infinite dt = 0 CellExit loop (exact face landings are routine on
-        // flat metrics with binary-exact grids); (b) a packet a few ulps
-        // BELOW a face (the floor ratio rounds the tiny offset away, so the
-        // anchor still names the upper cell) gets a NEGATIVE exit candidate
-        // and ping-pongs across the face with shrinking amplitude — dozens
-        // of wasted episodes per crossing (observed at the x = 0 faces).
-        // Cell-exit tracking is implementation freedom
-        // (neutrino-matter-interactions.md, Implementation freedom); the
-        // documented choice here is that a packet at-or-below its anchored
-        // cell's lower face while moving toward -d belongs to the LOWER
-        // neighbor — its coefficients, deposit target, and exit faces are
-        // that cell's, and the exit candidate is strictly positive. The
-        // pure dt_to_cell_exit convention (selftest row 144) is untouched —
-        // the driver simply never feeds it a stuck configuration.
-        int ic[3];
-        fgather.containing_cell(x[0], x[1], x[2], ic);
-        double face_lo[3], face_hi[3];
-        for (int d = 0; d < 3; ++d) {
-          face_lo[d] = fgather.prob_lo[d] + ic[d] * fgather.dx[d];
-          if (x[d] <= face_lo[d] && rhs.dxdt[d] < 0.0) {
-            --ic[d];
-            face_lo[d] -= fgather.dx[d];
-          }
-          face_hi[d] = face_lo[d] + fgather.dx[d];
-        }
-        const FluidSample fs = fgather.at_cell(ic);
-        double u4[4];
-        valencia_four_velocity(ms.alpha, ms.beta, ms.g, fs.vel, u4);
-        const double nu_code = fluid_frame_energy(ms.alpha, ms.beta, p,
-                                                  pt_up, u4);
-
-        // (3) Coefficients ONLY via the source-agnostic interface at the
-        // cell fluid state ([MCNX-INT-05]), lookup energy in MeV, opacities
-        // cm^-1 -> code via the pinned wrapper (never a retyped literal).
-        const Coefficients co =
-            evaluate_coefficients(src, ap, table_eval, s,
-                                  fluid_frame_energy_MeV(nu_code), fs.state);
-        const double kappa_s_code = opacity_cgs_to_code(co.kappa_s);
-        const double kappa_a_code = opacity_cgs_to_code(co.kappa_a);
-
-        // Trapped-regime relabeling ([MCNX-TRP-02], event-sampling law
-        // substitution point): with trapped_scheme = "relabeled", alpha per
-        // (cell, species, energy bin) is the [MCNX-TRP-04] selection rule on
-        // the UNPRIMED code-unit kappa_a (or the fixed-alpha override), and
-        // the primed pair feeds the two interaction_time draws below —
-        // NOWHERE else: the RNG draw sites are scheme-independent (the
-        // [MCNX-TRP-05] alpha = 1 bitwise obligation), and every deposit,
-        // audit, and tally keeps the actual fired event's quantities. On the
-        // default explicit branch these are bitwise copies (zero FP ops).
-        double kappa_a_samp = kappa_a_code;
-        double kappa_s_samp = kappa_s_code;
-        if (trp.relabeled) {
-          const double alpha =
-              (trp.alpha_fixed > 0.0)
-                  ? trp.alpha_fixed
-                  : alpha_select(kappa_a_code, trp_dt_c, trp.xi);
-          // Map by NAME (RelabeledCoefficients field order differs from
-          // Coefficients); the eta slot is unused in the sampling law.
-          const RelabeledCoefficients rc =
-              relabel(0.0, kappa_a_code, kappa_s_code, alpha);
-          kappa_a_samp = rc.kappa_a_p;
-          kappa_s_samp = rc.kappa_s_p;
-        }
-
-        // (4) [MCNX-INT-06]: both channel draws ALWAYS consumed; the
-        // cell-exit bound uses the FROZEN episode-start coordinate velocity
-        // and the episode cell's faces from above.
-        const EpisodeUniforms eu = episode_uniforms(S, q, e);
-        const double dt_s =
-            interaction_time(eu.u_s, pt_up, kappa_s_samp, nu_code);
-        const double dt_a =
-            interaction_time(eu.u_a, pt_up, kappa_a_samp, nu_code);
-        // The exit bound is inflated by a few ulps (an implementation-
-        // freedom choice like the entry adjustment above): the RK4 segment
-        // of an exactly-computed dt_exit can land roundoff-SHORT of the
-        // face, and the follow-up micro-episodes then crawl the boundary
-        // one ulp at a time (dozens of wasted draws per crossing; a
-        // half-ulp round-to-even tie would even stall until the episode
-        // cap). Inflating by 4 eps makes a crossing episode land in (or
-        // bitwise on) the entered cell in one go; the perturbation is far
-        // below every physical tolerance and the competition stays exact.
-        constexpr double exit_inflate =
-            1.0 + 4.0 * std::numeric_limits<double>::epsilon();
-        const double dt_exit =
-            dt_to_cell_exit_faces(x, rhs.dxdt, face_lo, face_hi) *
-            exit_inflate;
-
-        // (5) The [MCNX-INT-02] competition.
-        const EpisodeOutcome out =
-            compete_episode(dt_s, dt_a, dt_exit, dt_rem);
-
-        // (6) Advance the geodesic over the episode segment.
-        geodesic_step(mgather, x, p, out.dt_event);
-        dt_rem -= out.dt_event;
-        amrex::Gpu::Atomic::AddNoRet(&audit_ptr[11], 1.0); // episode count
-
-        // (7) Branch on the outcome.
-        if (out.kind == EpisodeEnd::StepEnd)
-          break;
-        if (out.kind == EpisodeEnd::CellExit)
-          continue; // new episode, undrawn remainder discarded
-        if (out.kind == EpisodeEnd::Absorb) {
-          // Absorption ([MCNX-INT-03]): deposit the packet's FULL content
-          // (-N p^t, -N p_i, -l_s N via absorption_delta — no weight decay,
-          // the packet dies whole) into the EPISODE cell with the identical
-          // (dV, dt) pair, mirror the pre-negation delta into the audit,
-          // then remove the packet: make_invalid clears the idcpu validity
-          // bit and the unconditional Redistribute() below compacts the
-          // slot away ([MCNX-GPU-04]: the id VALUE is retired — NextID()
-          // never rewinds, so it is never reissued). p[0..2] are the
-          // event-time momenta with the FROZEN episode p^t (the
-          // frozen-kinematics convention). Both channel draws were already
-          // consumed above, so the [MCNX-INT-06] trace stays exact.
-          const LedgerDelta d =
-              absorption_delta(s, N, pt_up, p[0], p[1], p[2]);
-          deposit_delta(views, ic[0], ic[1], ic[2], d, dV, dt_step);
-          amrex::Gpu::Atomic::AddNoRet(&audit_ptr[0], d.dPt);
-          amrex::Gpu::Atomic::AddNoRet(&audit_ptr[1], d.dPx);
-          amrex::Gpu::Atomic::AddNoRet(&audit_ptr[2], d.dPy);
-          amrex::Gpu::Atomic::AddNoRet(&audit_ptr[3], d.dPz);
-          amrex::Gpu::Atomic::AddNoRet(&audit_ptr[4], d.dL);
-          amrex::Gpu::Atomic::AddNoRet(&audit_ptr[5], detail::cabs(d.dPt));
-          amrex::Gpu::Atomic::AddNoRet(&audit_ptr[6], detail::cabs(d.dPx));
-          amrex::Gpu::Atomic::AddNoRet(&audit_ptr[7], detail::cabs(d.dPy));
-          amrex::Gpu::Atomic::AddNoRet(&audit_ptr[8], detail::cabs(d.dPz));
-          amrex::Gpu::Atomic::AddNoRet(&audit_ptr[9], detail::cabs(d.dL));
-          amrex::Gpu::Atomic::AddNoRet(&audit_ptr[13], 1.0); // absorb count
-          amrex::particle_impl::make_invalid(ptd.m_idcpu[ip]);
-          break;
-        }
-
-        // Scatter ([MCNX-INT-04]): the direction pair (k = 2, 3) is
-        // consumed ONLY on this branch; the redraw uses the FROZEN
-        // episode-start tetrad/metric/nu. p_in is the packet's p_i at
-        // event time (post-segment) with the frozen episode p^t.
-        const ScatterUniforms su = scatter_uniforms(S, q, e);
-        ++n_scat;
-        if (sb_ptr != nullptr) {
-          // Per-event isotropy accumulation of the stats-scatterbox
-          // benchmark ([MCNX-INT-04]): recompute the draw-map values
-          // cos theta = 2 u1 - 1 and phi = 2 pi u2 right at the draw site
-          // (the mcnux_emission.cxx recomputation idiom — no new draws, no
-          // new pure functions; scatter_redraw below consumes the SAME
-          // uniforms).
-          amrex::Gpu::Atomic::AddNoRet(&sb_ptr[3], 2.0 * su.u1 - 1.0);
-          amrex::Gpu::Atomic::AddNoRet(&sb_ptr[4],
-                                       2.0 * detail::pi * su.u2);
-        }
-        const Tetrad tet = build_tetrad(ms.alpha, ms.beta, ms.g, u4);
-        const SpacetimeMetric gm =
-            spacetime_metric_from_adm(ms.alpha, ms.beta, ms.g);
-        const CoordinateMomentum p_out =
-            scatter_redraw(tet, gm, nu_code, su.u1, su.u2);
-
-        // Ledger: the pre-negation scattering delta, deposited into the
-        // EPISODE cell with the code-unit (dV, dt) pair; the audit uses the
-        // IDENTICAL delta and pair ([MCNX-HYD-05] pairing).
-        const LedgerDelta d =
-            scattering_delta(N, pt_up, p[0], p[1], p[2], p_out.pt, p_out.px,
-                             p_out.py, p_out.pz);
-        p[0] = p_out.px;
-        p[1] = p_out.py;
-        p[2] = p_out.pz;
-        deposit_delta(views, ic[0], ic[1], ic[2], d, dV, dt_step);
-        amrex::Gpu::Atomic::AddNoRet(&audit_ptr[0], d.dPt);
-        amrex::Gpu::Atomic::AddNoRet(&audit_ptr[1], d.dPx);
-        amrex::Gpu::Atomic::AddNoRet(&audit_ptr[2], d.dPy);
-        amrex::Gpu::Atomic::AddNoRet(&audit_ptr[3], d.dPz);
-        amrex::Gpu::Atomic::AddNoRet(&audit_ptr[4], d.dL);
-        amrex::Gpu::Atomic::AddNoRet(&audit_ptr[5], detail::cabs(d.dPt));
-        amrex::Gpu::Atomic::AddNoRet(&audit_ptr[6], detail::cabs(d.dPx));
-        amrex::Gpu::Atomic::AddNoRet(&audit_ptr[7], detail::cabs(d.dPy));
-        amrex::Gpu::Atomic::AddNoRet(&audit_ptr[8], detail::cabs(d.dPz));
-        amrex::Gpu::Atomic::AddNoRet(&audit_ptr[9], detail::cabs(d.dL));
-        amrex::Gpu::Atomic::AddNoRet(&audit_ptr[10], 1.0); // scatter count
-        // Continue: a new episode follows a scattering ([MCNX-INT-02]).
-      }
-
-      amrex::Gpu::Atomic::Max(&audit_ptr[12], double(it + 1));
-
-      // Fold this packet's per-step scattering statistics into the gated
-      // step buffer (Sum k, Sum k^2, packets sampled): the [MCNX-INT-02]
-      // Poisson observable of the stats-scatterbox benchmark. Runs for
-      // every packet that entered the episode loop, whatever ended it.
-      if (sb_ptr != nullptr) {
-        const double k = double(n_scat);
-        amrex::Gpu::Atomic::AddNoRet(&sb_ptr[0], k);
-        amrex::Gpu::Atomic::AddNoRet(&sb_ptr[1], k * k);
-        amrex::Gpu::Atomic::AddNoRet(&sb_ptr[2], 1.0);
-      }
-
-      // Escape check ([MCNX-GPU-05], mcnux_escape.hxx): a packet whose
-      // final position left the domain is tallied per species and removed
-      // via make_invalid (tally strictly BEFORE invalidation) — the same
-      // sequence as the push site, using the last-in-domain metric anchor
-      // for p^t. Skipped for packets the Absorb branch already invalidated
-      // (their validity bit is clear); the unconditional Redistribute()
-      // below compacts both removal routes alike.
-      if ((ptd.m_idcpu[ip] >> 63) != 0 &&
-          outside_domain(x, mgather.prob_lo, mgather.prob_hi)) {
-        const MetricSnapshot me =
-            mgather(x_last_inside[0], x_last_inside[1], x_last_inside[2]);
-        const InverseSpatialMetric gue = spatial_metric_inverse(me.g);
-        const double pt_esc = p_t_closure(p[0], p[1], p[2], gue, me.alpha);
-        const int sidx = species_index(s);
-        amrex::Gpu::Atomic::AddNoRet(
-            &esc_ptr[escape_slot(sidx, escape_channel_count)], 1.0);
-        amrex::Gpu::Atomic::AddNoRet(
-            &esc_ptr[escape_slot(sidx, escape_channel_number)], N);
-        amrex::Gpu::Atomic::AddNoRet(
-            &esc_ptr[escape_slot(sidx, escape_channel_energy)], N * pt_esc);
-        amrex::particle_impl::make_invalid(ptd.m_idcpu[ip]);
-      }
-
-      ptd.rdata(PIdx::x)[ip] = x[0];
-      ptd.rdata(PIdx::y)[ip] = x[1];
-      ptd.rdata(PIdx::z)[ip] = x[2];
-      ptd.rdata(PIdx::px)[ip] = p[0];
-      ptd.rdata(PIdx::py)[ip] = p[1];
-      ptd.rdata(PIdx::pz)[ip] = p[2];
+      advance(ptd, ip, dt_step);
     });
   });
-  amrex::Gpu::streamSynchronize();
+  // Deposits made past a box face go to the cells that own them
+  // ([MCNX-HYD-02]).
+  source_writes.fold_ghosts();
 
   // Re-establish ownership after the step's motion (the push precedent).
   for (int patch = 0; patch < num_packet_patches(); ++patch)
     packet_population(patch).Redistribute();
 
-  // Fold the device audit into the step accumulator.
-  std::vector<double> audit_host(14, 0.0);
-  amrex::Gpu::copy(amrex::Gpu::deviceToHost, audit_dev.begin(), audit_dev.end(),
-                   audit_host.begin());
-  LedgerAudit &audit = interaction_step_audit();
-  audit.net = LedgerDelta{audit_host[0], audit_host[1], audit_host[2],
-                          audit_host[3], audit_host[4]};
-  audit.gross = LedgerDelta{audit_host[5], audit_host[6], audit_host[7],
-                            audit_host[8], audit_host[9]};
-  g_absorbed_run_count += audit_host[13]; // run-cumulative (stats-beam)
-
-  // Fold the step's escapes into the run-cumulative tally ([MCNX-GPU-05];
-  // NOT part of the ledger audit above — escapes deposit nothing and never
-  // join the closure, per the mcnux_escape.hxx storage-surface decision).
-  {
-    std::vector<double> esc_host(escape_num_slots, 0.0);
-    amrex::Gpu::copy(amrex::Gpu::deviceToHost, esc_dev.begin(), esc_dev.end(),
-                     esc_host.begin());
-    escape_run_tally().add_slots(esc_host.data());
-  }
+  // Fold the device audit into the step accumulator reset above, and the
+  // step's escapes into the run-cumulative tally ([MCNX-GPU-05]).
+  fold_episode_audit(audit_dev, "driver");
+  fold_escape_tally(esc_dev);
+  if (table_mode)
+    fold_clamp_counters(clamps);
 
   // Fold the step's scattering statistics into the run-cumulative
   // accumulator (the stats-scatterbox benchmark; the g_absorbed_run_count
@@ -520,11 +266,6 @@ extern "C" void MCNuX_EpisodeDriver(CCTK_ARGUMENTS) {
     for (int i = 0; i < scatterbox_num_slots; ++i)
       g_scatterbox_run[i] += sb_host[i];
   }
-
-  CCTK_VINFO("MCNuX episode driver: %ld episodes, %ld scattering events, "
-             "%ld absorption events, max %ld episodes/packet (cap %d)",
-             long(audit_host[11]), long(audit_host[10]), long(audit_host[13]),
-             long(audit_host[12]), max_episodes_per_step);
 
   // Refresh the per-packet golden table when the synthetic fixture is the
   // population (the `interactions-fixedseed`/`absorb-smoke` benchmarks; rows

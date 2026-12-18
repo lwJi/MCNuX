@@ -22,7 +22,7 @@
 //     realizes probability exactly N_p - floor(N_p): u == 0 fires whenever
 //     frac > 0, and an exactly-integer N_p can never round up.
 //   * [MCNX-PKT-03] — per-packet initialization: fluid-frame energy
-//     nu = 0.5 (E_{b-1} + E_b) (the bin center, EXACT — energies are never
+//     nu = 0.5 (E_b + E_{b+1}) (the bin center, EXACT — energies are never
 //     drawn continuously in the baseline) and weight N = E_p/nu (each packet
 //     carries fluid-frame energy E_p). This assigned nu is a DIFFERENT
 //     quantity from mcnux_interactions.hxx's fluid_frame_energy() (which
@@ -50,11 +50,10 @@
 // bin_integrated_eta remains the sanctioned bridge from the SPECTRAL eta of
 // the frozen coefficient interface (mcnux_coefficients.hxx, Coefficients.eta
 // semantics unchanged) to the bin-integrated eta_b the count law consumes.
-// What remains deferred to the runtime creation loop (emit-core) is only:
-// the log10 -> linear conversion of the table's energy nodes, the table
-// wiring (RangedTableCoefficients), analytic-source binning, and the actual
-// creation-loop call sites (including the uniform -> physical mapping call
-// sites fed by CreationUniforms).
+// The runtime creation loop (mcnux_emission.cxx) supplies the nodes: the
+// resident linear-MeV nodes of the EmAb table (resident_energy_nodes() of
+// mcnux_table_residency.hxx) with the table source, a pinned fixture grid with
+// the analytic one.
 //
 // RNG discipline (mcnux_tetrad.hxx precedent): the wrappers below do ONLY
 // (q, e, k) bookkeeping; direction math is the existing
@@ -79,6 +78,7 @@
 
 #include <cassert>
 #include <cstdint>
+#include <limits>
 
 namespace MCNuX {
 
@@ -86,7 +86,7 @@ namespace MCNuX {
 // Bin-integrated emissivity bridge  [MCNX-OPA-04] producer formula
 // ---------------------------------------------------------------------------
 
-// eta_b = eta(s, E_b) * dE_b: converts the SPECTRAL emissivity of the
+// eta_b = eta(s, nu_b) * dE_b: converts the SPECTRAL emissivity of the
 // coefficient interface (Coefficients.eta, MeV cm^-3 s^-1 MeV^-1 in the
 // Kirchhoff form's units) to the bin-integrated eta_b the count law consumes.
 // The bin width dE_b comes from the caller's grid (deferred to the creation
@@ -125,6 +125,15 @@ constexpr std::int64_t emission_count(double N_p, double u_draw) noexcept {
   return base + (u_draw < frac ? 1 : 0);
 }
 
+// The largest N_p the creation loop accepts: the AMReX particle-id space
+// ([MCNX-GPU-04]), far below where the int64 cast above becomes undefined.
+inline constexpr double max_packet_count = 549755813885.0; // 2^39 - 3
+
+// Whether N_p may be passed to emission_count(). False for NaN.
+constexpr bool packet_count_acceptable(double N_p) noexcept {
+  return N_p >= 0.0 && N_p <= max_packet_count;
+}
+
 // ---------------------------------------------------------------------------
 // Per-packet initialization quantities  [MCNX-PKT-03]
 // ---------------------------------------------------------------------------
@@ -146,14 +155,14 @@ constexpr double packet_weight(double E_p, double nu) noexcept {
 // Energy-bin grid  [MCNX-OPA-04] (dE_b), [MCNX-PKT-03] (bin-center nu)
 // ---------------------------------------------------------------------------
 //
-// Nodes-as-edges convention — NO SPEC PINS THIS CHOICE (the
-// mcnux_fluid.hxx containing-cell precedent for documenting an
-// implementation decision): the spec pins only the center-of-edges energy
-// (bin b = [E_{b-1}, E_b], nu = 0.5 (E_{b-1} + E_b),
-// specs/packet-representation-and-sampling.md) and the producer formula
-// eta_b = eta(s, E_b) * dE_b with dE_b "the bin width of the tabulated
-// energy grid" ([MCNX-OPA-04]). We pin the bin EDGES at the tabulated
-// energy nodes themselves: given N strictly-increasing linear-MeV nodes
+// Nodes-as-edges convention, pinned by [MCNX-PKT-03]
+// (specs/packet-representation-and-sampling.md) and [MCNX-OPA-04]
+// (specs/opacity-eos-evaluation.md): the energy nodes are the bin EDGES.
+// Bin b = [E_b, E_{b+1}] has center nu_b = 0.5 (E_b + E_{b+1}) and width
+// dE_b = E_{b+1} - E_b, and the producer formula is
+// eta_b = eta(s, nu_b) * dE_b.
+//
+// In terms of the code below: given N strictly-increasing linear-MeV nodes
 // E[0..N-1] there are N-1 bins, bin b (0-based) spanning [E[b], E[b+1]],
 // so dE_b = E[b+1] - E[b] is literally the tabulated grid spacing, the bin
 // center is always strictly inside table bounds (eta is interpolated there
@@ -161,10 +170,10 @@ constexpr double packet_weight(double E_p, double nu) noexcept {
 // for non-uniform node spacing.
 //
 // The nodes are LINEAR MeV, strictly increasing (caller precondition,
-// spot-checked by the E_lo < E_hi assert). The baseline opacity table
-// stores log10 nodes (BaselineTableViews.emab_LogEs); converting them to
-// linear MeV (10^x is not constexpr-portable) is the runtime creation
-// loop's job, which then hands the linear array here.
+// spot-checked by the E_lo < E_hi assert). For the baseline tables they are
+// the file's own nodes, never 10^x of the log10 nodes the opacity kernels
+// interpolate on (BaselineTableViews.emab_LogEs): that is not bitwise the
+// same. [MCNX-OPA-04]: the files' optional Edge/Width arrays are ignored.
 //
 // Cadence contract for the count-law path ([MCNX-PKT-02]/[MCNX-PKT-06]
 // count-law determinism): bin_integrated_eta is evaluated exactly once per
@@ -355,6 +364,16 @@ constexpr double creation_time(double u_time, double t_n, double dt) noexcept {
   return map_uniform_to_interval(u_time, t_n, dt);
 }
 
+// The coordinate time a packet created at creation_time(u_time, t_n, dt) has
+// left in its creation step, t_n + dt - t_create, over which it participates
+// in transport ([MCNX-PKT-03], [MCNX-INT-02] episode point 1). Independent of
+// t_n, so it is formed without one (no cancellation against a large t_n, and
+// no dependence on whether cctk_time is already t_n + dt). In (0, dt]: u = 0
+// gives exactly dt, and u < 1 keeps it strictly positive.
+constexpr double creation_remainder(double u_time, double dt) noexcept {
+  return dt - creation_time(u_time, 0.0, dt);
+}
+
 // ---------------------------------------------------------------------------
 // Compile-time verification (the constexpr half of the T14a test surface;
 // the runtime half pins the same fixtures as golden rows in the
@@ -475,6 +494,23 @@ constexpr bool creation_mapping_holds() noexcept {
          creation_time(0.5, 10.0, 0.5) == 10.25;
 }
 
+// Creation-step remainder: exact endpoints, t_create + remainder == t_n + dt
+// on binary fixtures, and strict positivity at the largest u below 1 for
+// power-of-two and other dt alike.
+constexpr bool creation_remainder_holds() noexcept {
+  constexpr double u_below_one = 1.0 - 0x1p-53; // largest double < 1
+  for (const double u : {0.0, 0.25, 0.5, 0.875})
+    if (creation_time(u, 10.0, 0.5) + creation_remainder(u, 0.5) != 10.5)
+      return false;
+  return creation_remainder(0.0, 0.125) == 0.125 &&
+         creation_remainder(0.0, 0.1) == 0.1 &&
+         creation_remainder(0.5, 0.125) == 0.0625 &&
+         creation_remainder(0.5, 0.1) == 0.05 &&
+         creation_remainder(u_below_one, 0.125) > 0.0 &&
+         creation_remainder(u_below_one, 0.1) > 0.0 &&
+         creation_remainder(u_below_one, 0.3) > 0.0;
+}
+
 } // namespace detail
 
 static_assert(draw_k_creation_pos_x == 0u && draw_k_creation_pos_y == 1u &&
@@ -490,13 +526,24 @@ static_assert(detail::count_law_degeneracy_holds(),
 static_assert(detail::emission_count_table_holds(),
               "[MCNX-PKT-02] emission_count must be floor(N_p) plus one iff "
               "u_draw < N_p - floor(N_p) (strict <, u in [0, 1))");
+static_assert(max_packet_count == double((std::int64_t{1} << 39) - 3) &&
+                  packet_count_acceptable(0.0) &&
+                  packet_count_acceptable(max_packet_count) &&
+                  !packet_count_acceptable(max_packet_count + 1.0) &&
+                  !packet_count_acceptable(-1.0) &&
+                  !packet_count_acceptable(
+                      std::numeric_limits<double>::infinity()),
+              "[MCNX-PKT-02] only counts inside the particle-id space may "
+              "reach the integer cast of emission_count");
+// The NaN case is checked at run time (selftest row 118): nvcc does not
+// evaluate a comparison with NaN in a constant expression.
 static_assert(bin_center_energy(10.5, 12.5) == 11.5,
               "[MCNX-PKT-03] packet energy is the bin center "
               "0.5 (E_lo + E_hi), exact");
 static_assert(packet_weight(10.0, 2.5) == 4.0,
               "[MCNX-PKT-03] packet weight is N = E_p/nu");
 static_assert(bin_integrated_eta(2.5, 4.0) == 10.0,
-              "[MCNX-OPA-04] eta_b = eta(s, E_b) * dE_b (bin-integration "
+              "[MCNX-OPA-04] eta_b = eta(s, nu_b) * dE_b (bin-integration "
               "bridge from the spectral coefficient interface)");
 static_assert(detail::cell_key_fixture_holds(),
               "[MCNX-PKT-05] K_cell packing must match the hand-composed "
@@ -526,6 +573,9 @@ static_assert(detail::energy_bin_grid_holds(),
               "[E[b], E[b+1]], N-1 bins on N nodes), dE_b = E[b+1] - E[b] "
               "exactly, center/width/eta_b arithmetic exact on a non-uniform "
               "fixture");
+static_assert(detail::creation_remainder_holds(),
+              "[MCNX-PKT-03] the creation-step remainder is t_n + dt - "
+              "t_create, in (0, dt]");
 static_assert(detail::creation_mapping_holds(),
               "[MCNX-PKT-03] uniform -> physical creation mapping: u = 0 "
               "maps exactly onto the lower endpoint (cell lo / t_n), the map "

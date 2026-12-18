@@ -1,0 +1,131 @@
+# ghost-fold-emission-twobox — deposits of the creation-step remainder pass
+# across a box face ([MCNX-HYD-02], [MCNX-HYD-05] of
+# specs/hydro-coupling-source-terms.md). The emission-side companion of
+# ghost-fold-driver-*: packets are created in the one hot cell
+# [-0.25, 0] x [0, 0.25]^2 next to the face x = 0, and some cross it and
+# interact before the step ends. Step 1 exercises the remainder pass alone;
+# step 2 adds the episode driver, so both routines fold ghost deposits in one
+# step and a deposit folded twice fails the closure.
+#
+# Only one cell may emit: packet ids follow the box order and key the random
+# draws, so the layouts are comparable only if all packets are created in one
+# box. T_amb = 0.1 keeps the ambient cells silent.
+#
+# Tuning at this seed (tuned, then captured): E_p = 1.0e57 MeV brings the
+# gross energy exchanged in a step to ~2.5 in code units, well above the harness
+# tolerance, and eta_scale[0] = 1.1e12 creates 1772 packets in step 1.
+# kappa_a0 = kappa_s0 = 1.0e-4 cm^-1 is ~15 per code length each, against a step
+# of 0.125: the remainder pass of step 1 logs 909 scatterings and 993
+# absorptions.
+#
+# The ledger table is not output: with weights near 1e56 the residual of its
+# number channel is roundoff of large absolute size.
+#
+# The twins ghost-fold-emission-{onebox,twobox} differ ONLY in CarpetX::max_grid_size_x:
+# 16 gives one box, 8 gives two boxes that meet at x = 0. Both golden
+# directories hold the ONE-BOX capture, so the two-box test is the comparison
+# between the layouts. When recapturing, copy the one-box output to both. The
+# box layout changes the order in which deposits are summed, so agreement is
+# to the harness tolerance, not bitwise ([MCNX-RNG-08]).
+#
+# The TSVs sample only the three output lines. Deposits in other cells are
+# covered by the ledger closure alone, which sums every valid cell and aborts
+# the run when lg_residual > 1e-13 lg_gross on any of the five channels.
+#
+# ODESolvers must be active: ADMBaseX and HydroBaseX initial data are both
+# scheduled IN ODESolvers_Initial, and the emission loop reads metric and
+# fluid.
+
+ActiveThorns = "
+    CarpetX
+    IOUtil
+    ODESolvers
+    ADMBaseX
+    HydroBaseX
+    MCNuX
+    TestMCNuX
+"
+
+# Mandatory for any MCNuX run: CarpetX's own CCTK_PARAMCHECK routine rejects
+# every other presync mode.
+Cactus::presync_mode = "mixed-error"
+
+MCNuX::enable_interactions = yes
+
+MCNuX::enable_emission = yes
+# Its per-packet tables hold only eight rows.
+MCNuX::test_emission = no
+MCNuX::test_ledger_closure = yes
+MCNuX::test_escape_tallies = no
+MCNuX::test_synthetic_packets = no
+MCNuX::test_synthetic_deposit = no
+MCNuX::run_selftests = no
+
+# The pinned primary seed (the rng_seed default, restated), and a
+# target packet energy that makes the deposits visible at the harness tolerance
+# (see the header).
+MCNuX::rng_seed = 1296518744
+MCNuX::E_p = 1.0e57
+
+# Analytic coefficient source, nu_e only (see the header).
+MCNuX::opacity_source = "analytic"
+MCNuX::kappa_a0[0] = 1.0e-4
+MCNuX::kappa_s0[0] = 1.0e-4
+MCNuX::eta_scale[0] = 1.1e12
+MCNuX::eta_scale[1] = 0.0
+MCNuX::eta_scale[2] = 0.0
+
+# Flat background: the ADMBaseX defaults, restated.
+ADMBaseX::initial_data = "Cartesian Minkowski"
+ADMBaseX::initial_lapse = "one"
+ADMBaseX::initial_shift = "zero"
+
+# The hot cell inside a cold ambient (see the header).
+HydroBaseX::initial_hydro = "uniform sphere"
+TestMCNuX::rho0 = 1.0e12
+TestMCNuX::T0 = 5.0
+TestMCNuX::Ye0 = 0.25
+TestMCNuX::rho_amb = 1.0e6
+TestMCNuX::T_amb = 0.1
+TestMCNuX::Ye_amb = 0.45
+TestMCNuX::sphere_x0 = -0.125
+TestMCNuX::sphere_y0 = 0.125
+TestMCNuX::sphere_z0 = 0.125
+TestMCNuX::sphere_radius = 0.1
+
+# 16 x 8 x 8 cells over [-2, 2] x [-1, 1]^2: dx = 0.25, and the default dtfac
+# gives dt = 0.125, so a packet moves at most half a cell per step and stays
+# within the one ghost cell of its box.
+CarpetX::xmin = -2.0
+CarpetX::xmax = 2.0
+CarpetX::ncells_x = 16
+CarpetX::ncells_y = 8
+CarpetX::ncells_z = 8
+
+# The only line in which the twins differ.
+CarpetX::max_grid_size_x = 8
+
+Cactus::cctk_itlast = 2
+
+IO::out_dir = $parfile
+IO::out_every = 1
+IO::parfile_write = no
+
+# Keep the column-label header but drop IOUtil's creation date, hostname, and
+# absolute parameter-file path (see unit-selftest.par).
+IO::out_fileinfo = "axis labels"
+
+CarpetX::out_metadata = no
+
+# The output lines run through the cells on either side of the face x = 0.
+IO::out_xline_y = 0.125
+IO::out_xline_z = 0.125
+IO::out_yline_x = 0.125
+IO::out_yline_z = 0.125
+IO::out_zline_x = 0.125
+IO::out_zline_y = 0.125
+
+CarpetX::out_tsv_vars = "
+    MCNuX::rad_force
+    MCNuX::lepton_source
+"

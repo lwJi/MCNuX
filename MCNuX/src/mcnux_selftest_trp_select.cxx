@@ -25,19 +25,6 @@
 
 namespace MCNuX {
 
-namespace {
-
-// The runtime override composition (mcnux_interactions.cxx /
-// mcnux_emission.cxx wiring, restated as a pure expression): a positive
-// alpha_fixed replaces the selection rule; the -1 sentinel selects it.
-constexpr double effective_alpha(double alpha_fixed, double kappa_a,
-                                 double dt_c, double xi) noexcept {
-  return (alpha_fixed > 0.0) ? alpha_fixed
-                             : alpha_select(kappa_a, dt_c, xi);
-}
-
-} // namespace
-
 void append_trp_select_rows(Battery &b) {
   struct SelectFix {
     double kappa_a, dt_c, xi;
@@ -111,23 +98,26 @@ void append_trp_select_rows(Battery &b) {
   // bitwise identity endpoint; the -1 sentinel falls through to the rule.
   bool override_ok = true;
   {
+    constexpr TrpParams fixed_half{true, 1.0, 0.5};
+    constexpr TrpParams fixed_one{true, 1.0, 1.0};
+    constexpr TrpParams rule{true, 1.0, -1.0};
     // Rule would give 0.125 here; the override must win.
     override_ok = override_ok &&
-                  effective_alpha(0.5, 16.0, 0.5, 1.0) == 0.5;
+                  effective_alpha(fixed_half, 16.0, 0.5) == 0.5;
     const RelabeledCoefficients rc = relabel(1.5, 16.0, 0.25, 0.5);
     override_ok = override_ok && rc.eta_p == 0.75 && rc.kappa_a_p == 8.0 &&
                   rc.kappa_s_p == 8.25;
     // alpha_fixed = 1: exact identity through the map (the [MCNX-TRP-05]
     // bitwise-limit endpoint).
     override_ok = override_ok &&
-                  effective_alpha(1.0, 16.0, 0.5, 1.0) == 1.0;
+                  effective_alpha(fixed_one, 16.0, 0.5) == 1.0;
     const RelabeledCoefficients ri = relabel(1.5, 16.0, 0.25, 1.0);
     override_ok = override_ok && ri.eta_p == 1.5 && ri.kappa_a_p == 16.0 &&
                   ri.kappa_s_p == 0.25;
     // -1 sentinel: the rule is used (both branches).
     override_ok = override_ok &&
-                  effective_alpha(-1.0, 16.0, 0.5, 1.0) == 0.125 &&
-                  effective_alpha(-1.0, 0.5, 0.25, 1.0) == 1.0;
+                  effective_alpha(rule, 16.0, 0.5) == 0.125 &&
+                  effective_alpha(rule, 0.5, 0.25) == 1.0;
   }
   b.add_boolean("trp.select.fixed_alpha_override", override_ok);
 }

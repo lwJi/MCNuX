@@ -165,7 +165,8 @@
 //                                                 plus one iff u < frac,
 //                                                 strict <, both branches +
 //                                                 u = 0 and integer edges,
-//                                                 exact)
+//                                                 exact; a NaN count is not
+//                                                 acceptable)
 // 119       emission.count.g4_single_entry        [MCNX-PKT-02] (g = (1,1,4)
 //                                                 at its single point of
 //                                                 entry: nu_x = 4x nu_e,
@@ -175,7 +176,7 @@
 // 121       emission.init.weight                  [MCNX-PKT-03] (N = E_p/nu,
 //                                                 exact binary fixture)
 // 122       emission.eta.bin_integral             [MCNX-OPA-04] (eta_b =
-//                                                 eta(s, E_b) * dE_b bridge,
+//                                                 eta(s, nu_b) * dE_b bridge,
 //                                                 exact)
 // 123       emission.key.bit_exact                [MCNX-PKT-05] (K_cell vs
 //                                                 hand-computed uint64
@@ -369,6 +370,60 @@
 //                                                 variance sigma exact on a
 //                                                 perfect square:
 //                                                 sqrt(1/4) = 1/2)
+// 174..176  tblload.accept.{eos, emab, iso}       [MCNX-GPU-08] (structural
+//                                                 validators accept a
+//                                                 well-formed synthetic table
+//                                                 of non-production size)
+// 177..179  tblload.reject.{species_count,
+//                           short_species,
+//                           species_order}        [MCNX-OPA-08] (two-species
+//                                                 axis, both opacity tables,
+//                                                 each for its own reason)
+// 180..183  tblload.reject.{nonmonotonic_axis,
+//                           missing_mu, axis_name,
+//                           nonfinite_offset}     [MCNX-GPU-08] (malformed
+//                                                 tables that the readers
+//                                                 accept)
+// 184..185  tblres.{values_offsets, axes}         [MCNX-GPU-09] (resident
+//                                                 content equals the reader's,
+//                                                 log10 nodes for the opacity
+//                                                 axes; exact)
+// 186       tblres.parity.pure_function           [MCNX-GPU-09] (in-kernel
+//                                                 coefficients on resident
+//                                                 views == host evaluation,
+//                                                 bitwise, all species)
+// 187       tblres.parity.wli_kernels             [MCNX-OPA-01] (the same
+//                                                 values == WeakLibInterp
+//                                                 _Point kernels, with the Iso
+//                                                 moment scaled to kappa_s;
+//                                                 bitwise)
+// 188..189  clamp.device.{inrange_zero,
+//                         exact_counts}           [MCNX-GPU-11] (per-axis
+//                                                 clamp counts of kernels,
+//                                                 over two launches; exact)
+// 190       clamp.device.floor_uncounted          [MCNX-OPA-06] (below the
+//                                                 transparency floor)
+// 191       clamp.aggregate.slots                 [MCNX-GPU-11] (partial
+//                                                 counts add per axis)
+// 192       tblemis.nodes                         [MCNX-GPU-09] (resident
+//                                                 linear-MeV energy nodes ==
+//                                                 the reader's, bitwise)
+// 193       tblemis.bin_centers                   [MCNX-PKT-03] (in-kernel bin
+//                                                 centers == 0.5 (E[b] +
+//                                                 E[b+1]), bitwise; there
+//                                                 eta(nu_x) = 0 exactly
+//                                                 [MCNX-OPA-05], electron-type
+//                                                 eta > 0, no clamp)
+// 194       ledger.closure.packet_scale_balanced  [MCNX-HYD-05] (momenta of
+//                                                 ~1e-59 code units close with
+//                                                 residual 0)
+// 195       ledger.closure.packet_scale_leak      [MCNX-HYD-05] (a 2% imbalance
+//                                                 there fails on P^t and each
+//                                                 P_i)
+// 196..197  tblcoef.kappa_s.total_rate.{nue,
+//                           nuebar}             [MCNX-OPA-04] (kappa_s ==
+//                                                 4 pi E^2 Phi0, electron
+//                                                 types; machine tier)
 //
 // Tiers, per specs/README.md and the tolerance discussion in mcnux_units.hxx:
 //   * exact   — pass requires a measured error of identically 0 (KATs, the
@@ -546,6 +601,43 @@ void run_battery(Battery &b) {
   // (lambda + 2 lambda^2)/n, and exact perfect-square sqrt fixtures for
   // both sigmas (one at the pinned N_p = 2^20).
   append_stats_scatterbox_rows(b);
+
+  // Rows 174..183 — the structural table validators of
+  // specs/particle-container-and-gpu.md [MCNX-GPU-08] (and the two-species
+  // axis of [MCNX-OPA-08]) through mcnux_table_load.hxx: well-formed
+  // synthetic host tables are accepted, and each injected defect is rejected
+  // for its own reason.
+  append_table_load_rows(b);
+
+  // Rows 184..187 — the device residency of specs/particle-container-and-gpu.md
+  // [MCNX-GPU-09] (and the kernel parity of [MCNX-OPA-01]) through
+  // mcnux_table_residency.hxx: synthetic tables are uploaded, the host copies
+  // overwritten, and the resident content read back and evaluated in a kernel.
+  append_table_residency_rows(b);
+
+  // Rows 188..191 — the clamp counters of specs/particle-container-and-gpu.md
+  // [MCNX-GPU-11] through mcnux_clamp.hxx: exact per-axis counts from kernels
+  // on the same synthetic tables, none in range or below the transparency
+  // floor, and the arithmetic that adds partial counts.
+  append_clamp_rows(b);
+
+  // Rows 192..193 — the energy grid of table-mode emission ([MCNX-PKT-03],
+  // [MCNX-GPU-10]) through mcnux_table_residency.hxx and mcnux_emission.hxx:
+  // the resident linear nodes, and the bin centers and emissivities that a
+  // kernel forms from them on the same synthetic tables.
+  append_table_emission_rows(b);
+
+  // Rows 194..195 — the conservation-ledger closure verdict of
+  // specs/hydro-coupling-source-terms.md [MCNX-HYD-05] at the scale of real
+  // packet momenta, through mcnux_srcterms.hxx: balanced passes, a 2%
+  // imbalance fails on every momentum channel.
+  append_ledger_packet_scale_rows(b);
+
+  // Rows 196..197 — the elastic-opacity normalization of
+  // specs/opacity-eos-evaluation.md [MCNX-OPA-04] through
+  // mcnux_table_coeffs.hxx: the electron-type kappa_s is 4 pi E^2 times the
+  // l = 0 Iso kernel moment, on the synthetic tables.
+  append_elastic_rate_rows(b);
 }
 
 // Size of the MCNuX::mcnux_selftest array as declared in interface.ccl.

@@ -30,6 +30,8 @@
 
 #include "mcnux_units.hxx"
 
+#include <limits>
+
 namespace MCNuX {
 
 // Net change of total packet content in one cell over one transport step (or
@@ -149,29 +151,31 @@ struct LedgerAudit {
 LedgerAudit &emission_step_audit();
 
 // The per-step event-side audit of the episode driver ([MCNX-HYD-05] event
-// side, interaction events): reset and refilled once per transport step by
-// MCNuX_EpisodeDriver (mcnux_interactions.cxx, which defines it) from the
-// SAME pre-negation LedgerDelta values it deposits, with the identical
+// side, interaction events): reset once per transport step by
+// MCNuX_EpisodeDriver (mcnux_interactions.cxx, which defines it) and filled
+// by fold_episode_audit (mcnux_advance.hxx) from two passes over disjoint
+// packets — the driver's own, and later in the step the creation-step
+// remainder episodes of MCNuX_Emission, which accumulate and never reset —
+// from the SAME pre-negation LedgerDelta values it deposits, with the identical
 // code-unit dV/dt normalization pair. Separate from emission_step_audit()
-// above — the two contributors own their accumulators independently (never
-// mutate the other's). Consumed by MCNuX_LedgerClosure (mcnux_srcterms.cxx),
+// above, which holds creation events only. Consumed by MCNuX_LedgerClosure (mcnux_srcterms.cxx),
 // which folds it into its event-side total each step alongside the emission
-// audit (a provable no-op when MCNuX_EpisodeDriver has not run: the
-// accumulator is zero-initialized and only MCNuX_EpisodeDriver writes it).
+// audit (a provable no-op in interaction-free runs: the accumulator is
+// zero-initialized and both passes are gated on enable_interactions).
 LedgerAudit &interaction_step_audit();
 
 // The [MCNX-HYD-05] closure tolerance: relative 1e-13 per step (the
 // specs/README.md conservation tolerance).
 inline constexpr double ledger_rtol = 1e-13;
 
-// The documented tiny floor eps0 guarding the all-zero case
-// (hydro-coupling-source-terms.md:188 requires the floor be documented):
-// pinned to 1e-30, matching the absolute floor of the approx_eq closeness
-// predicate (mcnux_units.hxx, conventions-and-units.md:129). With zero gross
-// activity the bound becomes ledger_rtol * 1e-30, so an exactly-balanced
-// all-zero step passes (residual 0) while any nonzero residual on a zero-
-// activity step fails loudly.
-inline constexpr double ledger_eps0 = 1e-30;
+// The documented tiny floor eps0 guarding the all-zero case ([MCNX-HYD-05] of
+// specs/hydro-coupling-source-terms.md requires the floor be documented). It
+// must lie far below any packet-scale momentum (~1e-59 code units), or it
+// replaces the gross activity as the denominator and the momentum channels
+// cannot fail. It therefore only decides channels with zero activity: there a
+// residual of exactly 0 passes and a packet-scale residual fails.
+// ledger_rtol * ledger_eps0 = 1e-113 must stay a normal double.
+inline constexpr double ledger_eps0 = 1e-100;
 
 // One channel's closure verdict. grid_total is Sum_cells (source value) *
 // dV * dt for that channel; net and gross come from the LedgerAudit. Since
@@ -409,6 +413,72 @@ static_assert(ledger_closure(0.0, 0.0, 0.0).pass &&
                   ledger_closure(0.0, 0.0, 0.0).bound ==
                       ledger_rtol * ledger_eps0,
               "the all-zero case must pass via the documented eps0 floor");
+static_assert(ledger_closure(0.0, 0.0, 0.0).bound >=
+                  std::numeric_limits<double>::min(),
+              "the zero-activity bound must be a positive normal double");
+
+// ---------------------------------------------------------------------------
+// Compile-time verification — the closure must be able to fail at the scale
+// of real packet momenta (~1e-59 code units), where a floor above that scale
+// would accept any imbalance.
+// ---------------------------------------------------------------------------
+
+namespace detail {
+
+// One nu_e emission with N = 1 and power-of-two momenta (2^-195 ~ 2e-59,
+// 2^-196 ~ 1e-59), deposited over dV dt = 0.5, so the grid/event round trip
+// is exact. Channel order P^t, P_x, P_y, P_z, L, as in mcnux_ledger_diag.
+struct PacketScaleFixture {
+  double grid[5], net[5], gross[5];
+
+  // The closure verdict of channel c with its grid total scaled by `factor`
+  // (1 = balanced, 1.02 = a 2% imbalance).
+  constexpr LedgerClosure closure(int c, double factor) const noexcept {
+    return ledger_closure(factor * grid[c], net[c], gross[c]);
+  }
+};
+
+constexpr PacketScaleFixture packet_scale_fixture() noexcept {
+  const LedgerDelta d = emission_delta(Species::NuE, 1.0, 0x1p-195, 0x1p-196,
+                                       -0x1p-195, 0x1p-196);
+  LedgerAudit a{};
+  a.accumulate(d);
+  const SourceContribution s =
+      source_from_delta(d, synthfix::dV, synthfix::dt);
+  const double dVdt = synthfix::dV * synthfix::dt;
+  return {{s.Gt * dVdt, s.Gx * dVdt, s.Gy * dVdt, s.Gz * dVdt, s.Sl * dVdt},
+          {a.net.dPt, a.net.dPx, a.net.dPy, a.net.dPz, a.net.dL},
+          {a.gross.dPt, a.gross.dPx, a.gross.dPy, a.gross.dPz, a.gross.dL}};
+}
+
+// All five channels close with residual exactly 0.
+constexpr bool packet_scale_balanced_passes() noexcept {
+  constexpr PacketScaleFixture f = packet_scale_fixture();
+  for (int c = 0; c < 5; ++c) {
+    const LedgerClosure lc = f.closure(c, 1.0);
+    if (!lc.pass || lc.residual != 0.0)
+      return false;
+  }
+  return true;
+}
+
+// A 2% imbalance fails on momentum channel c (0..3 = P^t, P_x, P_y, P_z).
+constexpr bool packet_scale_leak_fails(int c) noexcept {
+  return !packet_scale_fixture().closure(c, 1.02).pass;
+}
+
+} // namespace detail
+
+static_assert(detail::packet_scale_balanced_passes(),
+              "a balanced packet-scale ledger must close with residual 0");
+static_assert(detail::packet_scale_leak_fails(0),
+              "a 2% packet-scale imbalance on P^t must fail closure");
+static_assert(detail::packet_scale_leak_fails(1),
+              "a 2% packet-scale imbalance on P_x must fail closure");
+static_assert(detail::packet_scale_leak_fails(2),
+              "a 2% packet-scale imbalance on P_y must fail closure");
+static_assert(detail::packet_scale_leak_fails(3),
+              "a 2% packet-scale imbalance on P_z must fail closure");
 
 } // namespace MCNuX
 

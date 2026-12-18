@@ -168,6 +168,16 @@ inline CellFluidGather make_fluid_gather(const CarpetX::level_t level,
 // so each scope promises exactly the regions valid when it opens: CarpetX
 // keeps promised data, leaves the validity bits unchanged, and scans the
 // promised regions for poison/NaN when the scope closes.
+//
+// A packet stays in its box's tile until Redistribute(), so after crossing a
+// box face it deposits into a ghost cell of that box. [MCNX-HYD-02] wants the
+// deposit in the cell containing the event: call fold_ghosts() once, after the
+// walk's last deposit, to add each ghost cell to the valid cell that owns it.
+// The constructor zeroes the ghosts, so that they hold this walk's deposits
+// only; otherwise a second depositor in the same step would add the first
+// one's again. Only ghost copies are ever assigned, never an owning cell, so
+// zero-then-add holds. Limits: the fold is within one level, and a packet must
+// not move beyond the ghost width in one step.
 class SourceWriteScopes {
 public:
   SourceWriteScopes(const SourceGroups &groups, const char *const what) {
@@ -176,7 +186,9 @@ public:
       CarpetX::valid_t keep = CarpetX::make_valid_all();
       for (int vi = 0; vi < CarpetX::numvars(group); ++vi)
         keep &= CarpetX::valid(group, current_tl, CarpetX::vi_t{vi});
-      return CarpetX::write(group, current_tl, keep, what);
+      CarpetX::write_t scope = CarpetX::write(group, current_tl, keep, what);
+      scope.mfab().setBndry(0.0);
+      return scope;
     };
     const int npatches = CarpetX::num_patches();
     patches_.resize(npatches);
@@ -199,6 +211,27 @@ public:
     amrex::MultiFab &lep = pair.lepton_source.mfab();
     return SourceViews{rad.array(box, 0), rad.array(box, 1), rad.array(box, 2),
                        rad.array(box, 3), lep.array(box, 0)};
+  }
+
+  // Add the deposits in ghost cells to their owning cells, then refresh the
+  // ghosts from the owners, as the scopes' validity promise requires. Ghosts
+  // outside a non-periodic domain have no owner; no packet deposits there
+  // ([MCNX-GPU-05]).
+  void fold_ghosts() {
+    amrex::Gpu::streamSynchronize();
+    for (int patch = 0; patch < int(patches_.size()); ++patch) {
+      for (int lev = 0; lev < int(patches_[patch].size()); ++lev) {
+        const amrex::Periodicity period =
+            CarpetX::geometry(level_handle(patch, lev)).periodicity();
+        Pair &pair = patches_[patch][lev];
+        for (amrex::MultiFab *const mf :
+             {&pair.rad_force.mfab(), &pair.lepton_source.mfab()}) {
+          mf->SumBoundary(0, mf->nComp(), mf->nGrowVect(), amrex::IntVect(0),
+                          period);
+          mf->FillBoundary(period);
+        }
+      }
+    }
   }
 
 private:

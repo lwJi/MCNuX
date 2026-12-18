@@ -18,25 +18,38 @@
 // of [MCNX-HYD-03] and automatic LedgerClosure coverage), which is ordered
 // AFTER MCNuX_TransportObserver — so the observer has already incremented
 // the counter and the 0-based transport-step index of the [MCNX-PKT-05]
-// cell draws is n = *transport_step_count - 1. MCNuX_GeodesicPush (when
-// active) runs BEFORE this group, so packets created at step n receive
-// their first full-dt push at step n + 1 (their creation-time draw u_time
-// is consumed by the pinned map but currently unused: the packet state
-// stores no time).
+// cell draws is n = *transport_step_count - 1. MCNuX_GeodesicPush /
+// MCNuX_EpisodeDriver run BEFORE this group and so never see the packets
+// created in the same step.
+//
+// Creation-step remainder ([MCNX-PKT-03], [MCNX-INT-02]): a packet takes part
+// in transport from its creation time t_create = t_n + u_time dt to the end of
+// the step. Right after each box's fill kernel a second kernel therefore
+// advances exactly the new slots by their own creation_remainder(u_time, dt)
+// through the shared per-packet code of mcnux_advance.hxx: the episode loop
+// (first episode e = 1, starting at t_create) when enable_interactions is
+// set, the plain geodesic push otherwise. Remainder-episode events deposit
+// with the FULL-step dt like every other event and accumulate into
+// interaction_step_audit(); emission_step_audit() stays creation-only. The
+// packet state stores no time: from the next step on the packet is an
+// ordinary pre-existing one.
 //
 // Append idiom (no in-repo precedent; WarpX exemplar
 // warpx/Source/Particles/ParticleCreation/AddParticles.cpp,
 // SmartUtils.H): count kernel -> exclusive scan -> host-side contiguous id
 // reservation via ParticleType::NextID (monotonic from 1, never reused,
 // unique per rank) -> tile resize -> fill kernel at slot old + offset + j.
-// One Redistribute() per patch afterwards (creation writes into the owning
-// cell's own tile, so this is a no-op guard).
+// One Redistribute() per patch afterwards re-homes the packets the remainder
+// pass moved and compacts the ones it removed.
 
 #include "mcnux_gather.hxx" // includes <carpetx.hxx>
 
+#include "mcnux_advance.hxx"
+#include "mcnux_clamp.hxx" // fold_clamp_counters
 #include "mcnux_coefficients.hxx"
 #include "mcnux_deposit.hxx"
 #include "mcnux_emission.hxx"
+#include "mcnux_escape.hxx"
 #include "mcnux_fluid.hxx"
 #include "mcnux_interactions.hxx" // opacity_cgs_to_code (alpha selection)
 #include "mcnux_particles.hxx"
@@ -45,6 +58,7 @@
 #include "mcnux_stats_emission.hxx"
 #include "mcnux_stats_writer.hxx"
 #include "mcnux_table_range.hxx"
+#include "mcnux_table_residency.hxx"
 #include "mcnux_tetrad.hxx"
 #include "mcnux_trp.hxx"
 #include "mcnux_units.hxx"
@@ -53,13 +67,16 @@
 #include <AMReX_MultiFab.H>
 #include <AMReX_ParallelDescriptor.H>
 #include <AMReX_Particle.H>
+#include <AMReX_Reduce.H>
 #include <AMReX_Scan.H>
 
 #include <cctk.h>
 #include <cctk_Arguments.h>
+#include <cctk_Groups.h>
 #include <cctk_Parameters.h>
 
 #include <algorithm>
+#include <array>
 #include <cstdint>
 #include <vector>
 
@@ -68,25 +85,33 @@ namespace MCNuX {
 namespace {
 
 // ---------------------------------------------------------------------------
-// Analytic-mode energy-bin grid
+// Energy-bin grid
 // ---------------------------------------------------------------------------
-// The analytic (gray) coefficient source has no tabulated energy grid, and
-// no spec pins one for it — this array is the pinned ANALYTIC FIXTURE grid
-// (the nodes-as-edges convention of mcnux_emission.hxx): linear-MeV nodes
-// {5, 15, 25} -> 2 bins with centers 10 (= the default E_p) and 20 MeV.
-// When table residency lands, the table path supersedes this per-table
-// (log10 -> linear conversion of emab_LogEs — deliberately NOT done here);
-// MCNuX_ParamCheck forbids enable_emission with opacity_source = "table"
-// until then.
-constexpr int emission_num_nodes = 3;
-constexpr int emission_num_bins = emission_num_nodes - 1; // nodes are edges
+// With the table source the bins are those of the EmAb table's own energy
+// nodes (resident_energy_nodes() of mcnux_table_residency.hxx). The analytic
+// (gray) source has no tabulated grid and no spec pins one for it; this array
+// is the pinned ANALYTIC FIXTURE grid: linear-MeV nodes {5, 15, 25} -> 2 bins
+// with centers 10 (= the default E_p) and 20 MeV. Both follow the
+// nodes-as-edges convention of mcnux_emission.hxx.
+constexpr std::array<double, 3> analytic_nodes_MeV = {5.0, 15.0, 25.0};
 
-// Device-capturable bin-edge table (function-local plain aggregate — the
-// mcnux_srcterms.cxx CUDA note on namespace-scope struct constants).
-struct BinTable {
-  double lo[emission_num_bins];
-  double hi[emission_num_bins];
-};
+// The energy nodes of the selected source, on the device. The analytic nodes
+// are stored in `analytic_nodes`, which must outlive every kernel using them.
+EnergyNodes
+emission_energy_nodes(const bool table_mode,
+                      amrex::Gpu::DeviceVector<double> &analytic_nodes) {
+  if (table_mode)
+    return resident_energy_nodes();
+  analytic_nodes.resize(analytic_nodes_MeV.size());
+  amrex::Gpu::copy(amrex::Gpu::hostToDevice, analytic_nodes_MeV.begin(),
+                   analytic_nodes_MeV.end(), analytic_nodes.begin());
+  return EnergyNodes{analytic_nodes.data(), int(analytic_nodes.size())};
+}
+
+// Slots of the count pass's device tally: created packets per species, then
+// the (cell, species, bin) entries whose N_p is not an acceptable count.
+constexpr int count_slot_rejected = NUM_SPECIES;
+constexpr int count_num_slots = NUM_SPECIES + 1;
 
 // The per-step event-side audit accumulator behind emission_step_audit().
 LedgerAudit g_emission_audit{};
@@ -114,6 +139,19 @@ constexpr int stats_stride = 5;
 constexpr int stats_num_slots = NUM_SPECIES * stats_stride;
 double g_stats_accum[stats_num_slots] = {};
 
+// ---------------------------------------------------------------------------
+// Creation-state record  (MCNuX::mcnux_creation_diag)
+// ---------------------------------------------------------------------------
+// Run-cumulative host record of every packet's state AT creation, before the
+// remainder pass moves it: {id, dt_rem, x, y, z, px, py, pz}, then the
+// host-only {species, bin, nu [MeV], weight}, which are logged but have no
+// column in the table. Filled only under test_emission (the fill kernel sees a
+// null pointer otherwise); mirrored by MCNuX_EmissionDiag below. Rows outlive
+// the packet.
+constexpr int creation_diag_columns = 7; // dt_rem .. pz
+constexpr int creation_width = 1 + creation_diag_columns + 4;
+std::vector<std::array<double, creation_width> > g_creation_record;
+
 } // namespace
 
 LedgerAudit &emission_step_audit() { return g_emission_audit; }
@@ -131,12 +169,16 @@ extern "C" void MCNuX_Emission(CCTK_ARGUMENTS) {
   // (kappa' is never used in emission); the default explicit scheme leaves
   // every count-pass expression byte-for-byte the baseline.
   const TrpParams trp = trp_params_from_parameters();
-  // The production-correct dispatch shape: the table slot is a
-  // RangedTableCoefficients (never the bare assembly). No table-residency
-  // layer exists yet, so its views are default (null) — safe because
-  // MCNuX_ParamCheck forbids enable_emission with opacity_source = "table",
-  // and the Analytic branch of evaluate_coefficients never invokes the slot.
-  const RangedTableCoefficients table_eval{};
+  // With the table source, the run's resident tables, for the count pass and
+  // the remainder pass alike, counting range clamps into one buffer for the
+  // whole call ([MCNX-GPU-09], [MCNX-GPU-11]). With the analytic source nothing
+  // is resident, and evaluate_coefficients never invokes the table slot, so it
+  // keeps its null views.
+  const bool table_mode = src == CoefficientSource::Table;
+  amrex::Gpu::DeviceVector<ClampCounters> clamps(1, ClampCounters{});
+  const RangedTableCoefficients table_eval =
+      table_mode ? resident_table_coefficients(clamps.data())
+                 : RangedTableCoefficients{};
 
   const std::uint64_t S = static_cast<std::uint64_t>(rng_seed);
   // 0-based transport-step index of the [MCNX-PKT-05] cell draws: the
@@ -148,14 +190,9 @@ extern "C" void MCNuX_Emission(CCTK_ARGUMENTS) {
   const double dt = cctk_delta_time; // coordinate, code units
   const double E_p_MeV = E_p;
 
-  // The analytic fixture bin grid, through the sanctioned grid helpers.
-  constexpr double nodes_MeV[emission_num_nodes] = {5.0, 15.0, 25.0};
-  BinTable bins{};
-  for (int b = 0; b < emission_num_bins; ++b) {
-    const EnergyBin bin = energy_bin(nodes_MeV, emission_num_nodes, b);
-    bins.lo[b] = bin.E_lo;
-    bins.hi[b] = bin.E_hi;
-  }
+  amrex::Gpu::DeviceVector<double> analytic_nodes; // outlives every kernel
+  const EnergyNodes nodes = emission_energy_nodes(table_mode, analytic_nodes);
+  const int nbins = num_energy_bins(nodes.count);
 
   const MetricGroups mgroups = metric_groups();
   const HydroGroups hgroups = hydro_groups();
@@ -178,6 +215,22 @@ extern "C" void MCNuX_Emission(CCTK_ARGUMENTS) {
   amrex::Gpu::DeviceVector<double> stats_dev(
       test_stats_emission ? stats_num_slots : 0, 0.0);
   double *const stats_ptr = test_stats_emission ? stats_dev.data() : nullptr;
+
+  // Remainder-pass accumulators (mcnux_advance.hxx), one of each shared by
+  // every box's kernel: the escape slots always, the episode audit only with
+  // interactions on.
+  amrex::Gpu::DeviceVector<double> esc_dev(escape_num_slots, 0.0);
+  double *const esc_ptr = esc_dev.data();
+  amrex::Gpu::DeviceVector<double> ep_audit_dev(
+      enable_interactions ? episode_audit_num_slots : 0, 0.0);
+  double *const ep_audit_ptr =
+      enable_interactions ? ep_audit_dev.data() : nullptr;
+
+  // Created packets per species and rejected counts (count_slot_rejected).
+  amrex::Gpu::DeviceVector<amrex::Long> tally_dev(count_num_slots,
+                                                  amrex::Long(0));
+  amrex::Long *const tally_ptr = tally_dev.data();
+  std::array<amrex::Long, count_num_slots> tally{};
 
   long total_created = 0;
 
@@ -208,7 +261,8 @@ extern "C" void MCNuX_Emission(CCTK_ARGUMENTS) {
       const double dt_s = dt * time_code_to_cgs;
       // Cell light-crossing time of the [MCNX-TRP-04] alpha selection: code
       // units with c = 1, so Dt_c = min_d dx_d, uniform over the level.
-      // Consumed only on the relabeled branch of the count pass.
+      // Consumed only on the relabeled branches (the count pass and the
+      // remainder episodes).
       const double trp_dt_c = std::min(
           geom.CellSize(0), std::min(geom.CellSize(1), geom.CellSize(2)));
 
@@ -255,7 +309,7 @@ extern "C" void MCNuX_Emission(CCTK_ARGUMENTS) {
                   klo = bx.smallEnd(2);
         const int nx = bx.length(0), ny = bx.length(1);
         const amrex::Long M =
-            bx.numPts() * amrex::Long(NUM_SPECIES) * emission_num_bins;
+            bx.numPts() * amrex::Long(NUM_SPECIES) * nbins;
 
         // -------------------------------------------------------------
         // Count pass: one emission_count per (cell, s, b) — exactly one
@@ -266,8 +320,8 @@ extern "C" void MCNuX_Emission(CCTK_ARGUMENTS) {
         amrex::Long *const counts_ptr = counts.data();
 
         amrex::ParallelFor(M, [=] AMREX_GPU_DEVICE(amrex::Long m) noexcept {
-          const int b = int(m % emission_num_bins);
-          const amrex::Long m1 = m / emission_num_bins;
+          const int b = int(m % nbins);
+          const amrex::Long m1 = m / nbins;
           const int sidx = int(m1 % NUM_SPECIES);
           const amrex::Long icell = m1 / NUM_SPECIES;
           const int i = ilo + int(icell % nx);
@@ -285,7 +339,7 @@ extern "C" void MCNuX_Emission(CCTK_ARGUMENTS) {
           const InverseSpatialMetric gu = spatial_metric_inverse(ms.g);
           const double sqrt_neg_g = ms.alpha * std::sqrt(gu.det);
 
-          const EnergyBin bin{bins.lo[b], bins.hi[b]};
+          const EnergyBin bin = energy_bin(nodes.E_MeV, nodes.count, b);
           const Coefficients co =
               evaluate_coefficients(src, ap, table_eval, s,
                                     bin_center_energy(bin), fs.state);
@@ -301,17 +355,26 @@ extern "C" void MCNuX_Emission(CCTK_ARGUMENTS) {
           // patched separately). Explicit scheme: no FP op added.
           if (trp.relabeled) {
             const double alpha =
-                (trp.alpha_fixed > 0.0)
-                    ? trp.alpha_fixed
-                    : alpha_select(opacity_cgs_to_code(co.kappa_a), trp_dt_c,
-                                   trp.xi);
+                effective_alpha(trp, opacity_cgs_to_code(co.kappa_a), trp_dt_c);
             eta_spectral = alpha * eta_spectral;
           }
           const double eta_b = bin_integrated_eta(eta_spectral, bin_width(bin));
           const double N_p =
               packet_count(s, sqrt_neg_g, dV_cm3, dt_s, eta_b, E_p_MeV);
+          // Too large a count (E_p too small for this emissivity) must not
+          // reach emission_count's integer cast; the host aborts below.
+          if (!packet_count_acceptable(N_p)) {
+            counts_ptr[m] = 0;
+            amrex::Gpu::Atomic::AddNoRet(&tally_ptr[count_slot_rejected],
+                                         amrex::Long(1));
+            return;
+          }
           const std::uint64_t K = cell_key(patch, level, i, j, k, di0, dj0, dk0);
-          counts_ptr[m] = emission_count(N_p, cell_count_uniform(S, K, n, b, s));
+          const amrex::Long cnt =
+              emission_count(N_p, cell_count_uniform(S, K, n, b, s));
+          counts_ptr[m] = cnt;
+          if (cnt > 0)
+            amrex::Gpu::Atomic::AddNoRet(&tally_ptr[sidx], cnt);
 
           // stats-emission ([MCNX-VER-07]): expected count = the PRE-floor
           // real-valued N_p; count variance = p(1 - p) of the Bernoulli
@@ -325,6 +388,19 @@ extern "C" void MCNuX_Emission(CCTK_ARGUMENTS) {
                                          p * (1.0 - p));
           }
         });
+
+        amrex::Gpu::streamSynchronize();
+        amrex::Gpu::copy(amrex::Gpu::deviceToHost, tally_dev.begin(),
+                         tally_dev.end(), tally.begin());
+        if (tally[count_slot_rejected] > 0)
+          CCTK_VERROR(
+              "MCNuX emission: the expected packet count of %ld (cell, "
+              "species, energy bin) entries on patch %d level %d box %d is "
+              "not a number in [0, %.0f] with MCNuX::E_p = %g MeV. The count "
+              "is inversely proportional to MCNuX::E_p: raise it until the "
+              "run creates as many packets as intended ([MCNX-PKT-02])",
+              long(tally[count_slot_rejected]), patch, level, box,
+              max_packet_count, E_p_MeV);
 
         // -------------------------------------------------------------
         // Scan -> offsets + total; id reservation; tile resize.
@@ -350,6 +426,17 @@ extern "C" void MCNuX_Emission(CCTK_ARGUMENTS) {
         const amrex::Long *const counts_c = counts.data();
         const amrex::Long *const offs_c = offsets.data();
 
+        // Per-packet creation-step remainder, indexed by the packet's ordinal
+        // in the box: written by the fill pass, consumed by the remainder
+        // pass. The creation-state staging rows exist only under
+        // test_emission (null pointer otherwise).
+        amrex::Gpu::DeviceVector<double> remainder_dev(total);
+        double *const remainder_ptr = remainder_dev.data();
+        amrex::Gpu::DeviceVector<double> creation_dev(
+            test_emission ? total * creation_width : 0);
+        double *const creation_ptr =
+            test_emission ? creation_dev.data() : nullptr;
+
         // -------------------------------------------------------------
         // Fill pass: per created packet, the pinned six-draw creation map
         // and the [MCNX-PKT-03/04] initialization chain; deposit + audit.
@@ -358,8 +445,8 @@ extern "C" void MCNuX_Emission(CCTK_ARGUMENTS) {
           const amrex::Long cnt = counts_c[m];
           if (cnt == 0)
             return;
-          const int b = int(m % emission_num_bins);
-          const amrex::Long m1 = m / emission_num_bins;
+          const int b = int(m % nbins);
+          const amrex::Long m1 = m / nbins;
           const int sidx = int(m1 % NUM_SPECIES);
           const amrex::Long icell = m1 / NUM_SPECIES;
           const int i = ilo + int(icell % nx);
@@ -370,7 +457,7 @@ extern "C" void MCNuX_Emission(CCTK_ARGUMENTS) {
           const int ic[3] = {i, j, k};
           const FluidSample fs = fgather.at_cell(ic);
 
-          const EnergyBin bin{bins.lo[b], bins.hi[b]};
+          const EnergyBin bin = energy_bin(nodes.E_MeV, nodes.count, b);
           // [MCNX-PKT-03]: nu is the exact bin center, in MeV; the tetrad
           // transform and the stored p_i are geometrized code units, so the
           // fluid-frame energy fed to the transform is converted MeV ->
@@ -404,9 +491,10 @@ extern "C" void MCNuX_Emission(CCTK_ARGUMENTS) {
             const double z = creation_position(
                 cu.u_pos_z, fgather.prob_lo[2] + k * fgather.dx[2],
                 fgather.dx[2]);
-            // cu.u_time is consumed by the pinned draw map (k = 3) but its
-            // value is currently unused: the packet state stores no
-            // creation time, and the full-dt push begins next step.
+            // Creation time (the k = 3 draw): kept only as the time left in
+            // this step, the remainder pass's budget.
+            const double dt_rem = creation_remainder(cu.u_time, dt);
+            remainder_ptr[ord] = dt_rem;
 
             // Direction/momentum chain of [MCNX-PKT-04], metric sampled at
             // the packet's creation position.
@@ -451,6 +539,22 @@ extern "C" void MCNuX_Emission(CCTK_ARGUMENTS) {
             ptd.m_idcpu[slot] =
                 amrex::SetParticleIDandCPU(amrex::Long(id), myproc);
 
+            if (creation_ptr != nullptr) {
+              double *const row = creation_ptr + ord * creation_width;
+              row[0] = double(id);
+              row[1] = dt_rem;
+              row[2] = x;
+              row[3] = y;
+              row[4] = z;
+              row[5] = cm.px;
+              row[6] = cm.py;
+              row[7] = cm.pz;
+              row[8] = double(sidx);
+              row[9] = double(b);
+              row[10] = nu_MeV;
+              row[11] = N;
+            }
+
             // Deposit + audit from the SAME pre-negation LedgerDelta, with
             // the SAME code-unit (dV, dt) pair ([MCNX-HYD-05] pairing).
             const LedgerDelta d =
@@ -470,18 +574,61 @@ extern "C" void MCNuX_Emission(CCTK_ARGUMENTS) {
         });
         amrex::Gpu::streamSynchronize();
 
+        if (creation_ptr != nullptr) {
+          std::vector<double> rows(std::size_t(total) * creation_width);
+          amrex::Gpu::copy(amrex::Gpu::deviceToHost, creation_dev.begin(),
+                           creation_dev.end(), rows.begin());
+          for (amrex::Long r = 0; r < total; ++r) {
+            std::array<double, creation_width> rec;
+            std::copy_n(rows.begin() + r * creation_width, creation_width,
+                        rec.begin());
+            g_creation_record.push_back(rec);
+            CCTK_VINFO("MCNuX emission created packet %ld: species %d, bin %d, "
+                       "nu %.17g MeV, weight %.17g",
+                       long(rec[0]), int(rec[8]), int(rec[9]), rec[10],
+                       rec[11]);
+          }
+        }
+
+        // -------------------------------------------------------------
+        // Remainder pass: advance exactly the slots just filled, each from
+        // its creation time to the end of the step. Slots below old_np hold
+        // packets the push/episode driver already advanced this step and must
+        // not be touched; slot numbers are valid only until Redistribute().
+        // -------------------------------------------------------------
+        if (enable_interactions) {
+          const EpisodeAdvance advance{mgather, fgather,    views,   src,
+                                       ap,      trp,        table_eval, S,
+                                       dV,      dt,         trp_dt_c,
+                                       ep_audit_ptr, esc_ptr, nullptr};
+          amrex::ParallelFor(total,
+                             [=] AMREX_GPU_DEVICE(amrex::Long ord) noexcept {
+                               advance(ptd, old_np + ord, remainder_ptr[ord]);
+                             });
+        } else {
+          const FreeStreamAdvance advance{mgather, esc_ptr};
+          amrex::ParallelFor(total,
+                             [=] AMREX_GPU_DEVICE(amrex::Long ord) noexcept {
+                               advance(ptd, old_np + ord, remainder_ptr[ord]);
+                             });
+        }
+        // The per-box device vectors die with this iteration.
+        amrex::Gpu::streamSynchronize();
+
         total_created += long(total);
       }
     }
   }
 
-  // Creation writes into the owning cell's own tile; Redistribute() is the
-  // no-op ownership guard (the push precedent). Unlike the push/episode
-  // Redistribute() sites this one is PROVABLY never an escape site
-  // ([MCNX-GPU-05], mcnux_escape.hxx): creation_position maps u through
-  // map_uniform_to_interval into the walked cell's own half-open
-  // [cell_lo, cell_lo + dx) interval (mcnux_emission.hxx), so every created
-  // packet starts strictly inside the domain — no escape detection here.
+  // Deposits the remainder pass made past a box face go to the cells that own
+  // them ([MCNX-HYD-02]); after all boxes, since any box can deposit into a
+  // neighbour's region.
+  source_writes.fold_ghosts();
+
+  // Re-establish ownership after the remainder pass's motion and compact the
+  // packets it removed (the push precedent). Escapes were tallied and
+  // invalidated inside the pass ([MCNX-GPU-05]), so none is silently dropped
+  // here.
   for (int patch = 0; patch < num_packet_patches(); ++patch)
     packet_population(patch).Redistribute();
 
@@ -495,6 +642,21 @@ extern "C" void MCNuX_Emission(CCTK_ARGUMENTS) {
   audit.gross = LedgerDelta{audit_host[5], audit_host[6], audit_host[7],
                             audit_host[8], audit_host[9]};
 
+  // Fold the remainder pass: escapes into the run-cumulative tally, episode
+  // events into the interaction audit MCNuX_EpisodeDriver reset earlier this
+  // step (accumulated, never assigned; the creation audit above stays
+  // creation-only).
+  fold_escape_tally(esc_dev);
+  if (enable_interactions)
+    fold_episode_audit(ep_audit_dev, "creation-step remainder");
+
+  // Both passes count clamps. A box that created nothing skipped the
+  // synchronization at its end.
+  if (table_mode) {
+    amrex::Gpu::streamSynchronize();
+    fold_clamp_counters(clamps);
+  }
+
   // Fold the device stats accumulator into the step accumulator (same
   // sync-then-copy discipline as the audit fold above).
   if (test_stats_emission) {
@@ -505,12 +667,18 @@ extern "C" void MCNuX_Emission(CCTK_ARGUMENTS) {
       g_stats_accum[i] = stats_host[i];
   }
 
-  CCTK_VINFO("MCNuX emission step %u: created %ld packets", unsigned(n),
-             total_created);
+  // agent_scripts/gate_paramcheck.sh parses this line.
+  CCTK_VINFO("MCNuX emission step %u: created %ld packets (nu_e %ld, nu_e_bar "
+             "%ld, nu_x %ld) on %d energy bins",
+             unsigned(n), total_created,
+             long(tally[species_index(Species::NuE)]),
+             long(tally[species_index(Species::NuEBar)]),
+             long(tally[species_index(Species::NuX)]), nbins);
 }
 
 // ---------------------------------------------------------------------------
-// Emission diagnostics  (MCNuX::mcnux_packet_diag, MCNuX::mcnux_emission_diag)
+// Emission diagnostics  (MCNuX::mcnux_packet_diag, MCNuX::mcnux_emission_diag,
+//                        MCNuX::mcnux_creation_diag)
 // ---------------------------------------------------------------------------
 // Mirrors the created population into the per-packet golden tables (the
 // shared fill_packet_diag of mcnux_gather.hxx / mcnux_geodesic.cxx: row =
@@ -526,6 +694,11 @@ extern "C" void MCNuX_Emission(CCTK_ARGUMENTS) {
 // fill_packet_diag: device buffer keyed by unpack_id - 1, zero-fill first,
 // hard CCTK_VERROR past the declared SIZE, host copy-out. Single-rank
 // assumption as in fill_packet_diag (every MCNuX test runs NPROCS 1).
+//
+// Both tables show the population at the END of the step, i.e. after the
+// creation-step remainder. The state AT creation goes into the third group
+// mcnux_creation_diag, mirrored from g_creation_record: together they make
+// the remainder displacement checkable from the output alone.
 
 namespace {
 
@@ -596,6 +769,21 @@ extern "C" void MCNuX_EmissionDiag(CCTK_ARGUMENTS) {
                                      pk_pt},
                    packet_diag_size());
   fill_emission_diag({em_id, em_w, em_species, em_ec}, emission_diag_size());
+
+  CCTK_REAL *const cr[creation_diag_columns] = {cr_dt_rem, cr_x,  cr_y, cr_z,
+                                                cr_px,     cr_py, cr_pz};
+  const int nrows = diag_array_size("MCNuX::mcnux_creation_diag");
+  for (CCTK_REAL *const col : cr)
+    std::fill_n(col, nrows, 0.0);
+  for (const auto &rec : g_creation_record) {
+    const long id = long(rec[0]);
+    if (id < 1 || id > nrows)
+      CCTK_VERROR("MCNuX packet id %ld is outside the creation diagnostic "
+                  "table (MCNuX::mcnux_creation_diag has SIZE=%d rows)",
+                  id, nrows);
+    for (int c = 0; c < creation_diag_columns; ++c)
+      cr[c][id - 1] = rec[c + 1];
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -723,6 +911,128 @@ extern "C" void MCNuX_StatsEmission(CCTK_ARGUMENTS) {
     put(12, zscore(sum / Nd, 0.5, sigma_uniform_mean(Nd)));
     put(13, zscore(sum2 / Nd, 1.0 / 3.0, sigma_uniform_second_moment(Nd)));
   }
+}
+
+// ---------------------------------------------------------------------------
+// Per-cell check of the alpha-selection rule ([MCNX-TRP-04])
+// ---------------------------------------------------------------------------
+
+// Evaluate alpha on the count law's (cell, species, bin) grid, as the drivers
+// do, and write to MCNuX::mcnux_trp_alpha_diag: the maximum kappa_a' Dt_c, the
+// number of cells where it exceeds xi, the number of cells where alpha is not
+// bitwise min(1, xi/(kappa_a Dt_c)), and the minimum alpha. The table is the
+// verdict: a violation does not abort the run.
+extern "C" void MCNuX_TrpAlphaDiag(CCTK_ARGUMENTS) {
+  DECLARE_CCTK_ARGUMENTS_MCNuX_TrpAlphaDiag;
+  DECLARE_CCTK_PARAMETERS;
+
+  constexpr int num_slots = 4;
+  const int gi = CCTK_GroupIndex("MCNuX::mcnux_trp_alpha_diag");
+  if (gi < 0)
+    CCTK_VERROR("MCNuX::mcnux_trp_alpha_diag is not a known group");
+  const CCTK_INT *const *const sizes = CCTK_GroupSizesI(gi);
+  if (!sizes || CCTK_GroupDimI(gi) != 1)
+    CCTK_VERROR(
+        "MCNuX::mcnux_trp_alpha_diag must be a 1-dimensional grid array");
+  if (int(*sizes[0]) != num_slots)
+    CCTK_VERROR("MCNuX::mcnux_trp_alpha_diag has SIZE=%d but "
+                "MCNuX_TrpAlphaDiag writes %d slots; the two must agree "
+                "(MCNuX/interface.ccl)",
+                int(*sizes[0]), num_slots);
+
+  const CoefficientSource src = selected_coefficient_source();
+  const AnalyticOpacityParams ap = analytic_params_from_parameters();
+  const TrpParams trp = trp_params_from_parameters();
+  const bool table_mode = src == CoefficientSource::Table;
+  // A null counter: this check must not add to the run's clamp tally.
+  const RangedTableCoefficients table_eval =
+      table_mode ? resident_table_coefficients(nullptr)
+                 : RangedTableCoefficients{};
+  amrex::Gpu::DeviceVector<double> analytic_nodes; // outlives every kernel
+  const EnergyNodes nodes = emission_energy_nodes(table_mode, analytic_nodes);
+  const int nbins = num_energy_bins(nodes.count);
+
+  const HydroGroups hgroups = hydro_groups();
+
+  amrex::ReduceOps<amrex::ReduceOpMax, amrex::ReduceOpSum, amrex::ReduceOpSum,
+                   amrex::ReduceOpMin>
+      reduce_ops;
+  amrex::ReduceData<amrex::Real, amrex::Long, amrex::Long, amrex::Real>
+      reduce_data(reduce_ops);
+  using ReduceTuple = typename decltype(reduce_data)::Type;
+
+  for (int patch = 0; patch < CarpetX::num_patches(); ++patch) {
+    const int nlevels = CarpetX::num_levels(CarpetX::patch_t{patch});
+    for (int level = 0; level < nlevels; ++level) {
+      const CarpetX::level_t level_h = level_handle(patch, level);
+      const amrex::Geometry &geom = CarpetX::geometry(level_h);
+      // Cell light-crossing time, as in MCNuX_Emission.
+      const double dt_c = std::min(
+          geom.CellSize(0), std::min(geom.CellSize(1), geom.CellSize(2)));
+
+      const amrex::MultiFab &rho_mf = group_data(level_h, hgroups.rho);
+      for (amrex::MFIter mfi(rho_mf, false); mfi.isValid(); ++mfi) {
+        const CellFluidGather fgather =
+            make_fluid_gather(level_h, hgroups, mfi.index());
+
+        reduce_ops.eval(
+            mfi.validbox(), reduce_data,
+            [=] AMREX_GPU_DEVICE(int i, int j, int k) noexcept -> ReduceTuple {
+              const int ic[3] = {i, j, k};
+              const FluidSample fs = fgather.at_cell(ic);
+
+              double max_x_p = 0.0;
+              double min_alpha = 1.0;
+              bool violates = false;
+              bool mismatch = false;
+              for (int sidx = 0; sidx < NUM_SPECIES; ++sidx) {
+                for (int b = 0; b < nbins; ++b) {
+                  const EnergyBin bin = energy_bin(nodes.E_MeV, nodes.count, b);
+                  const Coefficients co = evaluate_coefficients(
+                      src, ap, table_eval, static_cast<Species>(sidx),
+                      bin_center_energy(bin), fs.state);
+                  const double kappa_a = opacity_cgs_to_code(co.kappa_a);
+                  const double alpha = effective_alpha(trp, kappa_a, dt_c);
+                  const double x_p =
+                      relabel(0.0, kappa_a, 0.0, alpha).kappa_a_p * dt_c;
+
+                  // The spec's formula, written out here on purpose: going
+                  // through alpha_select would compare the rule with itself.
+                  const double x = kappa_a * dt_c;
+                  const double quotient = x == 0.0 ? 1.0 : trp.xi / x;
+                  const double alpha_spec = quotient < 1.0 ? quotient : 1.0;
+
+                  // Negated comparisons, so that NaN counts as a failure.
+                  violates = violates || !(x_p <= trp.xi);
+                  mismatch = mismatch || !(alpha == alpha_spec);
+                  max_x_p = x_p > max_x_p ? x_p : max_x_p;
+                  min_alpha = alpha < min_alpha ? alpha : min_alpha;
+                }
+              }
+              return {max_x_p, amrex::Long(violates), amrex::Long(mismatch),
+                      min_alpha};
+            });
+      }
+    }
+  }
+
+  const ReduceTuple local = reduce_data.value(reduce_ops);
+  amrex::Real max_x_p = amrex::get<0>(local);
+  amrex::Long counts[2] = {amrex::get<1>(local), amrex::get<2>(local)};
+  amrex::Real min_alpha = amrex::get<3>(local);
+  amrex::ParallelDescriptor::ReduceRealMax(max_x_p);
+  amrex::ParallelDescriptor::ReduceLongSum(counts, 2);
+  amrex::ParallelDescriptor::ReduceRealMin(min_alpha);
+
+  trp_alpha_check[0] = max_x_p;
+  trp_alpha_check[1] = CCTK_REAL(counts[0]);
+  trp_alpha_check[2] = CCTK_REAL(counts[1]);
+  trp_alpha_check[3] = min_alpha;
+
+  CCTK_VINFO("MCNuX alpha selection: max kappa_a' Dt_c %.17g (xi %g), "
+             "violating cells %ld, alpha-mismatch cells %ld, min alpha %.17g",
+             double(max_x_p), trp.xi, long(counts[0]), long(counts[1]),
+             double(min_alpha));
 }
 
 } // namespace MCNuX

@@ -40,12 +40,10 @@
 #
 # ONE transport step with an explicit timestep dt = 1.8750001 slightly
 # above L (c = 1): every surviving packet crosses the whole slab and
-# escapes within the step, and the tiny remainder delta = 1e-7 keeps the
-# post-escape overshoot far inside the boundary ghost layer while the
-# expected number of spurious post-escape absorptions,
-# ~ N_p p kappa delta ~ 2e-2 packets, is negligible against sigma ~ 494
-# (the closure row 1 stays exact either way). ~9 sampling episodes per
-# surviving packet (8 cell crossings + the step end), far under the
+# escapes within the step. The episode loop ends where a packet crosses the
+# outer face, so nothing is absorbed behind it; the tiny remainder
+# delta = 1e-7 only guarantees that the last crossing precedes the step end.
+# 8 sampling episodes per surviving packet (one per cell), far under the
 # driver's 10000 episode cap.
 #
 # Every per-packet mirror stays OFF (their SIZE=8 tables hard-error at the

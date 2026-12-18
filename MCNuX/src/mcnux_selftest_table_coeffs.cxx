@@ -1,8 +1,9 @@
 // ---------------------------------------------------------------------------
-// Rows 86..91 of the MCNuX unit self-test battery (index -> name table in
-// mcnux_selftest.cxx) — the baseline table-source coefficient assembly and
-// nu_x mapping of specs/opacity-eos-evaluation.md [MCNX-OPA-04/05] (T10)
-// through the BaselineTableCoefficients callable of mcnux_table_coeffs.hxx.
+// Rows 86..91 and 196..197 of the MCNuX unit self-test battery (index -> name
+// table in mcnux_selftest.cxx) — the baseline table-source coefficient
+// assembly and nu_x mapping of specs/opacity-eos-evaluation.md
+// [MCNX-OPA-04/05] (T10) through the BaselineTableCoefficients callable of
+// mcnux_table_coeffs.hxx.
 //
 // Fixture: synthetic in-memory tables only, the T9 pattern verbatim
 // (synth_tval generator, flat column-major arrays; already-log10'd axes for
@@ -19,18 +20,26 @@
 // direct eos_evaluate calls, the analytic-leg idiom of row 73) and judged at
 // detail::rtol_machine for nu_e and nu_e_bar; the nu_x zeros are exact
 // (kappa_a = eta = 0 from tabulated physics, [MCNX-OPA-05]); the nu_x
-// half-mean equals 1/2 (iso_evaluate(nu_e) + iso_evaluate(nu_e_bar))
-// computed directly, machine tier; and evaluate_coefficients() under
-// CoefficientSource::Table returns the callable's triple bitwise for all
+// kappa_s equals the half-mean of the two opacities 4 pi E^2 Phi0, with Phi0
+// from direct iso_evaluate calls, machine tier; and evaluate_coefficients()
+// under CoefficientSource::Table returns the callable's triple bitwise for all
 // three species (the table source plugs into the T12 dispatch). No range
 // policy is exercised (T11) and no NES/Pair/Brem is assembled
 // (opacity-eos-evaluation.md:340-349).
+//
+// Rows 196..197 check the same normalization for the electron types, on the
+// shared synthetic tables at every parity point. All expectations write
+// 4 pi E^2 out instead of calling elastic_opacity(). That the dataset really
+// is a kernel moment only the production tables can tell: see
+// check_elastic_magnitude() in mcnux_table_residency.cxx.
 // ---------------------------------------------------------------------------
 
 #include "mcnux_selftest.hxx"
 
 #include "mcnux_coefficients.hxx"
+#include "mcnux_synth_tables.hxx"
 #include "mcnux_table_coeffs.hxx"
+#include "mcnux_table_residency.hxx"
 #include "mcnux_units.hxx"
 
 #include <cmath>
@@ -157,8 +166,9 @@ void append_baseline_table_rows(Battery &b) {
   }
 
   // Rows 88..90 — the nu_x mapping: kappa_a and eta exactly zero (no table
-  // is touched for them), kappa_s the half-mean of the two directly-evaluated
-  // electron-type Iso values (machine tier, 1e-14 relative).
+  // is touched for them), kappa_s the half-mean of the two electron-type
+  // opacities 4 pi E^2 Phi0, formed here from directly evaluated Iso moments
+  // (machine tier, 1e-14 relative).
   {
     const Coefficients cx = table(Species::NuX, E_q, st);
     b.add_exact("tblcoef.nux.kappa_a_zero", cx.kappa_a, 0.0);
@@ -170,14 +180,14 @@ void append_baseline_table_rows(Battery &b) {
                                 iso_baseline_moment);
     const Real os1 = iso_offset(iso_offsets, num_tabulated_species, oMom, s1,
                                 iso_baseline_moment);
-    const double ks0 =
-        iso_evaluate(E_q, st.rho_cgs, st.T_MeV, st.Ye, LogEs, oE, LogDs, oD,
-                     LogTs, oT, Ys2, oY, iso_baseline_moment, oMom, os0,
-                     iso_nue);
-    const double ks1 =
-        iso_evaluate(E_q, st.rho_cgs, st.T_MeV, st.Ye, LogEs, oE, LogDs, oD,
-                     LogTs, oT, Ys2, oY, iso_baseline_moment, oMom, os1,
-                     iso_nueb);
+    const double phi0_nue = iso_evaluate(
+        E_q, st.rho_cgs, st.T_MeV, st.Ye, LogEs, oE, LogDs, oD, LogTs, oT, Ys2,
+        oY, iso_baseline_moment, oMom, os0, iso_nue);
+    const double phi0_nueb = iso_evaluate(
+        E_q, st.rho_cgs, st.T_MeV, st.Ye, LogEs, oE, LogDs, oD, LogTs, oT, Ys2,
+        oY, iso_baseline_moment, oMom, os1, iso_nueb);
+    const double ks0 = 4.0 * detail::pi * E_q * E_q * phi0_nue;
+    const double ks1 = 4.0 * detail::pi * E_q * E_q * phi0_nueb;
     b.add_boolean("tblcoef.nux.kappa_s_halfmean",
                   cx.kappa_s > 0.0 &&
                       detail::approx_eq(cx.kappa_s, 0.5 * (ks0 + ks1),
@@ -201,6 +211,41 @@ void append_baseline_table_rows(Battery &b) {
                  via.kappa_s == direct.kappa_s && via.eta == direct.eta;
     }
     b.add_boolean("tblcoef.dispatch.table_plumb", plumb_ok);
+  }
+}
+
+// Rows 196..197 — kappa_s = 4 pi E^2 Phi0 for the electron types
+// ([MCNX-OPA-04]), with Phi0 from a direct iso_evaluate call at iMom = 0.
+void append_elastic_rate_rows(Battery &b) {
+  const HostBaselineTables tables = synthetic_baseline_tables();
+  const HostTableViews host = host_table_views(tables);
+  const BaselineTableViews &v = host.views;
+  const BaselineTableCoefficients table{v};
+  const ParityPoints points = parity_points();
+
+  const struct {
+    const char *name;
+    Species species;
+  } rows[] = {{"tblcoef.kappa_s.total_rate.nue", Species::NuE},
+              {"tblcoef.kappa_s.total_rate.nuebar", Species::NuEBar}};
+  for (const auto &row : rows) {
+    const int slot = iso_species_slot(row.species);
+    const double OS =
+        iso_offset(v.iso_offsets, num_tabulated_species, v.iso_nMom, slot, 0);
+    bool ok = true;
+    for (const ParityPoint &p : points.point) {
+      if (p.species != row.species)
+        continue;
+      const double phi0 = iso_evaluate(
+          p.E_MeV, p.state.rho_cgs, p.state.T_MeV, p.state.Ye, v.iso_LogEs,
+          v.iso_nE, v.iso_LogDs, v.iso_nD, v.iso_LogTs, v.iso_nT, v.iso_Ys,
+          v.iso_nY, 0, v.iso_nMom, OS, v.iso_table[slot]);
+      const double want = 4.0 * detail::pi * p.E_MeV * p.E_MeV * phi0;
+      const double got = table(p.species, p.E_MeV, p.state).kappa_s;
+      ok =
+          ok && got > 0.0 && detail::approx_eq(got, want, detail::rtol_machine);
+    }
+    b.add_boolean(row.name, ok);
   }
 }
 
