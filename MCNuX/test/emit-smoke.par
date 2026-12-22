@@ -12,15 +12,17 @@
 # in 1..8: the per-packet table MCNuX::mcnux_packet_diag keys rows by packet
 # id - 1 and hard-errors above its declared SIZE=8, so that abort is itself
 # the tuning signal. Golden output: the table at every iteration (position
-# uniform in the creation cell, lower momentum p_i = nu n_hat_i on flat
+# uniform in the creation cell, then pushed over the remainder of the creation
+# step, t_n + dt - t_create [MCNX-PKT-03]; lower momentum p_i = nu n_hat_i on flat
 # static data with nu the MeV->code-converted bin center, p_t = -nu_code),
 # harness defaults ABSTOL = RELTOL = 1e-12.
 #
 # The analytic-mode energy grid is the pinned fixture grid of
 # mcnux_emission.cxx: nodes {5, 15, 25} MeV -> 2 bins, centers 10 and
-# 20 MeV. No geodesic push runs (test_synthetic_packets is forbidden with
-# enable_emission), so created packets keep their creation state across the
-# remaining iterations.
+# 20 MeV. The creation-step remainder is the packets' only motion: no
+# full-step push is scheduled (MCNuX_GeodesicPush needs
+# test_synthetic_packets, which is forbidden with enable_emission), so they
+# keep their end-of-creation-step state across the remaining iterations.
 #
 # ODESolvers must be active: ADMBaseX and HydroBaseX initial data are both
 # scheduled IN ODESolvers_Initial, and the emission loop reads metric and

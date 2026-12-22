@@ -58,7 +58,7 @@ CCTK_INT mcnux_transport_diag TYPE=SCALAR
 # Not checkpointed: the battery is recomputed from nothing but code, so it is
 # not part of any evolved state.
 
-CCTK_REAL mcnux_selftest TYPE=ARRAY DIM=1 SIZE=174 DISTRIB=CONSTANT TAGS='checkpoint="no"'
+CCTK_REAL mcnux_selftest TYPE=ARRAY DIM=1 SIZE=198 DISTRIB=CONSTANT TAGS='checkpoint="no"'
 {
   selftest_error
   selftest_pass
@@ -104,6 +104,24 @@ CCTK_REAL mcnux_emission_diag TYPE=ARRAY DIM=1 SIZE=8 DISTRIB=CONSTANT TAGS='che
   em_id em_w em_species em_ec
 } "MCNuX per-packet emission identity diagnostics (AMReX id, weight, species index, event counter per created packet)"
 
+# Per-packet creation-state diagnostic table
+# (specs/packet-representation-and-sampling.md [MCNX-PKT-03]: a packet
+# participates in transport from its creation time to the end of the step; the
+# `creation-remainder-*` and `emission-fixedseed` benchmarks). The state each
+# packet was CREATED with, before the creation-step remainder moves it:
+# cr_dt_rem = t_n + dt - t_create, position, lower momentum. Against
+# mcnux_packet_diag (the state at the end of the step) it makes the remainder
+# displacement checkable from the output alone. Row = packet id - 1, zero rows
+# for unissued ids, hard CCTK_VERROR for an id above SIZE; a row PERSISTS after
+# its packet escapes or is absorbed. A separate group so the
+# mcnux_emission_diag golden stays byte-stable. Storage is parameter-gated
+# (schedule.ccl); not checkpointed.
+
+CCTK_REAL mcnux_creation_diag TYPE=ARRAY DIM=1 SIZE=8 DISTRIB=CONSTANT TAGS='checkpoint="no"'
+{
+  cr_dt_rem cr_x cr_y cr_z cr_px cr_py cr_pz
+} "MCNuX per-packet creation state (time left in the creation step, position, lower momentum)"
+
 # Per-packet fluid-gather diagnostic table
 # (specs/neutrino-matter-interactions.md [MCNX-INT-05] and its inputs table:
 # the cell-centered (rho, T[MeV], Ye) fluid state of the packet's containing
@@ -128,8 +146,9 @@ CCTK_REAL mcnux_fluid_diag TYPE=ARRAY DIM=1 SIZE=8 DISTRIB=CONSTANT TAGS='checkp
 # the gross event activity Sum_events |dX| (the closure denominator), the
 # residual |grid + net|, and the pass flag of
 #   residual <= 1e-13 * max(gross, eps0)
-# (ledger_rtol/ledger_eps0 of src/mcnux_srcterms.hxx, where the eps0 floor is
-# documented). Same shape idiom as mcnux_packet_diag/mcnux_fluid_diag;
+# (ledger_rtol/ledger_eps0 of src/mcnux_srcterms.hxx; eps0 lies far below
+# packet-scale momenta, ~1e-59 code units, so every active channel is judged
+# against its own gross activity). Same shape idiom as mcnux_packet_diag/mcnux_fluid_diag;
 # storage is parameter-gated (schedule.ccl); not checkpointed: the table is
 # recomputed from the source variables and the synthetic event list every
 # fill.
@@ -212,7 +231,8 @@ CCTK_REAL mcnux_stats_scatterbox_diag TYPE=ARRAY DIM=1 SIZE=5 DISTRIB=CONSTANT T
 # ledger energy convention, NOT the covariant pk_pt column}. The values are
 # the RUN-CUMULATIVE totals of the TU-owned accumulator behind
 # escape_run_tally() (mcnux_escape.cxx), mirrored each transport step;
-# detection/tally/removal at the push and episode-driver sites is ALWAYS ON —
+# detection/tally/removal at the push, episode-driver, and creation-step
+# remainder sites is ALWAYS ON —
 # only this table is parameter-gated (schedule.ccl, test_escape_tallies).
 # SIZE is cross-checked at runtime against escape_num_slots. Not
 # checkpointed (the mcnux_*_diag convention); the accumulator's restart
@@ -222,6 +242,35 @@ CCTK_REAL mcnux_escape_diag TYPE=ARRAY DIM=1 SIZE=9 DISTRIB=CONSTANT TAGS='check
 {
   esc_tally
 } "MCNuX run-cumulative per-species escape tallies (packet count, number, energy per species, species-major)"
+
+# Table-range clamp counts (specs/particle-container-and-gpu.md [MCNX-GPU-11],
+# specs/opacity-eos-evaluation.md [MCNX-OPA-06]; the `clamp-diag` benchmark):
+# how often a table query coordinate was clamped into the tabulated range, one
+# row per axis: 0 = E, 1 = rho, 2 = T, 3 = Ye (src/mcnux_clamp.hxx). Totals since
+# the start of the run, summed over ranks; states below the transparency floor
+# are not counted. Storage is gated by MCNuX::test_clamp_diag (schedule.ccl).
+# Not checkpointed: the totals restart from zero on recovery.
+
+CCTK_REAL mcnux_clamp_diag TYPE=ARRAY DIM=1 SIZE=4 DISTRIB=CONSTANT TAGS='checkpoint="no"'
+{
+  clamp_tally
+} "MCNuX run-cumulative table-range clamp counts (per axis: E, rho, T, Ye)"
+
+# Per-cell check of the alpha-selection rule of
+# specs/trapped-regime-treatment.md [MCNX-TRP-04] (the `trp-alpha-select`
+# benchmark), rewritten every step over all (cell, species, energy bin):
+#   0 = maximum kappa_a' Dt_c (must not exceed trp_xi)
+#   1 = number of cells with kappa_a' Dt_c > trp_xi (must be 0)
+#   2 = number of cells where alpha differs bitwise from
+#       min(1, trp_xi/(kappa_a Dt_c)) (must be 0)
+#   3 = minimum alpha
+# Opacities are taken at the bin-center energies, like the emission count law.
+# Storage is gated by MCNuX::test_trp_alpha_diag (schedule.ccl).
+
+CCTK_REAL mcnux_trp_alpha_diag TYPE=ARRAY DIM=1 SIZE=4 DISTRIB=CONSTANT TAGS='checkpoint="no"'
+{
+  trp_alpha_check
+} "MCNuX alpha-selection check (max kappa_a' Dt_c, violating cells, alpha-mismatch cells, min alpha)"
 
 # MCNuX-owned source-term grid variables of
 # specs/hydro-coupling-source-terms.md [MCNX-HYD-01] — the published coupling

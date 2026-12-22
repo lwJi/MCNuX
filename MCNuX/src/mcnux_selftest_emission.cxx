@@ -20,6 +20,7 @@
 #include "mcnux_units.hxx"
 
 #include <cstdint>
+#include <limits>
 
 namespace MCNuX {
 
@@ -45,11 +46,18 @@ void append_emission_rows(Battery &b) {
   // --- Row 118: [MCNX-PKT-02] count-law floor/Bernoulli arithmetic at the
   // pinned fixture N_p = 2.75: exact floor, both Bernoulli branches around
   // the remainder 0.75 (u below -> +1, u at/above -> +0; strict <), the
-  // u == 0 edge (fires iff frac > 0), and the exactly-integer case. ---
+  // u == 0 edge (fires iff frac > 0), and the exactly-integer case. Also
+  // the guard in front of the integer cast: a NaN count is not acceptable
+  // (checked here, not in a static_assert, because nvcc does not evaluate a
+  // comparison with NaN in a constant expression). ---
   {
     const double N_p = packet_count(Species::NuE, fix_sqrt_neg_g, fix_dV,
                                     fix_dt, fix_eta_b, fix_E_p);
+    // Not const, so that the comparison below is not a constant expression.
+    double not_a_number = std::numeric_limits<double>::quiet_NaN();
     const bool ok = N_p == 2.75 &&                  //
+                    packet_count_acceptable(N_p) && //
+                    !packet_count_acceptable(not_a_number) &&
                     emission_count(N_p, 0.5) == 3 &&  // u < frac
                     emission_count(N_p, 0.75) == 2 && // u == frac: strict <
                     emission_count(N_p, 0.9) == 2 &&  // u > frac
@@ -85,7 +93,7 @@ void append_emission_rows(Battery &b) {
   b.add_exact("emission.init.weight", packet_weight(fix_E_p, 0.625), 4.0);
 
   // --- Row 122: [MCNX-OPA-04] the bin-integration bridge eta_b =
-  // eta(s, E_b) * dE_b from the spectral coefficient interface, exact. ---
+  // eta(s, nu_b) * dE_b from the spectral coefficient interface, exact. ---
   b.add_exact("emission.eta.bin_integral", bin_integrated_eta(2.5, 4.0), 10.0);
 
   // --- Row 123: [MCNX-PKT-05] K_cell packing, bit-exact against the

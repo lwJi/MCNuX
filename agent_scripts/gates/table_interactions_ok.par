@@ -1,0 +1,72 @@
+# Non-harness gate parfile: smoke run of the episode driver with the weaklib
+# table source ([MCNX-GPU-10], [MCNX-INT-05]).
+#
+# Eight packets of all three species, 10-50 MeV, in a fluid inside the table
+# axes: the run must load and upload the tables once, scatter at least once,
+# absorb at least one packet but never a nu_x, and clamp nothing. The ledger
+# closure ([MCNX-HYD-05]) audits the deposits of these events in every step and
+# aborts the run if a channel does not close. It is driven twice by
+# agent_scripts/gate_paramcheck.sh, which also compares the output of the two
+# runs. It needs the production tables and about 2 GB of memory. It is not a
+# regression test because CI has no tables.
+
+# ODESolvers and TestMCNuX supply the initial data (metric, fluid) that the
+# episode driver reads.
+ActiveThorns = "
+    CarpetX
+    IOUtil
+    ODESolvers
+    ADMBaseX
+    HydroBaseX
+    MCNuX
+    TestMCNuX
+"
+
+Cactus::presync_mode = "mixed-error"
+
+# Four steps of dt = 0.125: no packet can leave the domain.
+Cactus::cctk_itlast = 4
+
+# The consumer under test. test_table_load stays off: enable_interactions must
+# trigger the load on its own.
+MCNuX::opacity_source = "table"
+MCNuX::enable_interactions = yes
+MCNuX::enable_emission = no
+MCNuX::trapped_scheme = "explicit"
+MCNuX::rng_seed = 1296518744
+MCNuX::test_clamp_diag = yes
+MCNuX::test_ledger_closure = yes
+MCNuX::test_synthetic_packets = yes
+MCNuX::synthetic_packet_fixture = "table"
+
+# Flat background and a uniform at-rest fluid, inside the table axes.
+ADMBaseX::initial_data = "Cartesian Minkowski"
+ADMBaseX::initial_lapse = "one"
+ADMBaseX::initial_shift = "zero"
+HydroBaseX::initial_hydro = "equilibration box"
+TestMCNuX::rho0 = 1.0e12
+TestMCNuX::T0 = 5.0
+TestMCNuX::Ye0 = 0.25
+
+CarpetX::ncells_x = 8
+CarpetX::ncells_y = 8
+CarpetX::ncells_z = 8
+
+IO::parfile_write = no
+CarpetX::out_metadata = no
+CarpetX::out_performance = no
+
+# Compared between the two runs. The path is relative to $CACTUSX, where the
+# gate starts the executable.
+IO::out_dir = "GATE/mcnux/table_interactions_ok"
+IO::out_every = 1
+IO::out_fileinfo = "axis labels"
+CarpetX::out_tsv_vars = "
+    MCNuX::mcnux_packet_diag
+    MCNuX::rad_force
+    MCNuX::lepton_source
+"
+
+MCNuX::eos_table_path = $ENV{HOME} + "/Datas/wl_tables/use_for_production/wl-EOS-SFHo-15-25-50.h5"
+MCNuX::emab_table_path = $ENV{HOME} + "/Datas/wl_tables/use_for_production/wl-Op-SFHo-15-25-50-E40-EmAb.h5"
+MCNuX::iso_table_path = $ENV{HOME} + "/Datas/wl_tables/use_for_production/wl-Op-SFHo-15-25-50-E40-Iso.h5"

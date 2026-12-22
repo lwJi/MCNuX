@@ -36,8 +36,8 @@ This spec additionally owns the **table-residency mechanics** that
 [opacity-eos-evaluation](./opacity-eos-evaluation.md) delegates here ("Device-kernel
 execution idioms and table residency mechanics"): which production tables are loaded,
 the once-per-run load/upload lifecycle, device residency and view population for the
-baseline table-coefficient assembly, the criteria for relaxing the startup guard that
-keeps the table coefficient source unreachable at runtime until residency exists, and
+baseline table-coefficient assembly, the criteria a runtime consumer of the table
+coefficient source must meet before its startup guard is relaxed, and
 runtime clamp-counter reporting ([MCNX-GPU-08]–[MCNX-GPU-11]).
 
 Out of scope:
@@ -296,11 +296,15 @@ and compile-time components are equally admissible.
   (null-view) table evaluator must be unreachable in any configuration where the table
   source is selected.
 
-- **[MCNX-GPU-10] Table-mode guard-relaxation criteria.** Today a startup
-  (paramcheck-time) guard aborts any run combining the table coefficient source with a
-  runtime coefficient consumer, precisely because no residency layer exists. Binding:
-  that guard may be relaxed — and, once the criteria hold, MUST be relaxed so the table
-  source becomes runnable — exactly when all of the following hold, and not before:
+- **[MCNX-GPU-10] Table-mode guard-relaxation criteria.** Status: the
+  residency layer exists, and the table coefficient source runs with every current
+  runtime coefficient consumer (emission, interactions, and both under the relabeled
+  trapped-regime scheme); no startup guard blocks these combinations for lack of
+  residency. The criteria stay binding for them and for any future table consumer or
+  combination: a new one must abort at startup (paramcheck time) until it meets them.
+  Binding: that guard may be relaxed — and, once the criteria hold, MUST be relaxed so
+  the combination becomes runnable — exactly when all of the following hold, and not
+  before:
   (a) [MCNX-GPU-08] and [MCNX-GPU-09] are implemented and their verification hooks
   pass; (b) the table paths are declared run parameters and validated at startup under
   the hard-failure rule of [MCNX-GPU-08]; (c) every runtime dispatch site that can

@@ -4,10 +4,11 @@
 // dropped): the run-cumulative accumulator behind escape_run_tally() and
 // the gated diagnostic writer MCNuX_EscapeDiag.
 //
-// The detection/tally/removal itself lives at the two live escape sites —
-// the geodesic push (mcnux_geodesic.cxx) and the episode driver
-// (mcnux_interactions.cxx) — which fold their per-step device buffers into
-// the accumulator here after their Redistribute(). Detection is ALWAYS ON
+// The detection/tally/removal itself is the shared advance of
+// mcnux_advance.hxx; its three callers — the geodesic push
+// (mcnux_geodesic.cxx), the episode driver (mcnux_interactions.cxx), and the
+// creation-step remainder pass (mcnux_emission.cxx) — fold their per-step
+// device buffers into the accumulator here (fold_escape_tally). Detection is ALWAYS ON
 // (binding correctness); only the diagnostic table below is gated
 // (MCNuX::test_escape_tallies, the `escape-freestream` benchmark).
 //
@@ -16,6 +17,8 @@
 // recorded deferred limitation (see mcnux_escape.hxx).
 
 #include "mcnux_escape.hxx"
+
+#include "mcnux_advance.hxx" // fold_escape_tally
 
 #include <cctk.h>
 #include <cctk_Arguments.h>
@@ -34,6 +37,13 @@ EscapeTally g_escape_tally{};
 } // namespace
 
 EscapeTally &escape_run_tally() { return g_escape_tally; }
+
+void fold_escape_tally(const amrex::Gpu::DeviceVector<double> &esc_dev) {
+  double esc_host[escape_num_slots] = {};
+  amrex::Gpu::copy(amrex::Gpu::deviceToHost, esc_dev.begin(), esc_dev.end(),
+                   esc_host);
+  escape_run_tally().add_slots(esc_host);
+}
 
 // Mirror the running totals into MCNuX::mcnux_escape_diag (species-major,
 // 3 species x {count, number Sum N, energy Sum N p^t}), cross-checking the

@@ -104,6 +104,16 @@ struct TrpParams {
   double alpha_fixed; // -1 sentinel = use the selection rule
 };
 
+// The alpha of the relabeled scheme: the fixed override if one is set,
+// otherwise the selection rule. The emission count law, the episode driver and
+// the MCNuX_TrpAlphaDiag check all take alpha from here. Meaningful only with
+// trp.relabeled; same unit contract as alpha_select.
+constexpr double effective_alpha(const TrpParams &trp, double kappa_a_code,
+                                 double dt_c) noexcept {
+  return (trp.alpha_fixed > 0.0) ? trp.alpha_fixed
+                                 : alpha_select(kappa_a_code, dt_c, trp.xi);
+}
+
 // ---------------------------------------------------------------------------
 // Compile-time verification — the [MCNX-TRP-02] invariants, the
 // [MCNX-TRP-03] monotonicity tripwire, and the alpha = 1 identity endpoint,
@@ -211,6 +221,13 @@ static_assert(relabel(0.0, 16.0, 0.0, alpha_select(16.0, 0.5, 1.0)).kappa_a_p *
                   1.0,
               "[MCNX-TRP-04] kappa_a' Dt_c <= xi must hold on the scaling "
               "branch");
+
+// The override replaces the rule; the -1 sentinel selects it.
+static_assert(effective_alpha(TrpParams{true, 1.0, 0.5}, 16.0, 0.5) == 0.5 &&
+                  effective_alpha(TrpParams{true, 1.0, -1.0}, 16.0, 0.5) ==
+                      0.125,
+              "[MCNX-TRP-04] effective_alpha must return the fixed override "
+              "when set and the selection rule otherwise");
 
 // Device-capturable layout of the parameter bundle (the
 // AnalyticOpacityParams precedent).

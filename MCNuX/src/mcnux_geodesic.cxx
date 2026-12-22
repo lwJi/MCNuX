@@ -24,6 +24,7 @@
 // the packet population and of the fill_packet_diag definition.
 #include "mcnux_gather.hxx"
 
+#include "mcnux_advance.hxx"
 #include "mcnux_escape.hxx"
 #include "mcnux_fluid.hxx"
 #include "mcnux_geodesic.hxx"
@@ -225,8 +226,8 @@ void fill_packet_diag(const MetricGroups &groups, const PacketDiagColumns &cols,
 // Synthetic packet fixture
 // ---------------------------------------------------------------------------
 
-// Two deterministic seed sets, selected by MCNuX::synthetic_packet_fixture
-// (exact binary fractions in both; row index in the diagnostic table =
+// Five deterministic seed sets, selected by MCNuX::synthetic_packet_fixture
+// (exact binary fractions, except the momenta of "table"; row index in the diagnostic table =
 // packet id - 1 = fixture index; function-local constexpr per the
 // mcnux_srcterms.cxx CUDA note on namespace-scope struct constants):
 //   * "minkowski" (the `minkowski-freestream` benchmark): eight packets
@@ -243,11 +244,31 @@ void fill_packet_diag(const MetricGroups &groups, const PacketDiagColumns &cols,
 //     outgoing-radial momenta; over the benchmark's T = 100 M none escapes
 //     the [2, 130]^3 domain (final radii ~100-105 with every coordinate
 //     inside the box, measured at capture).
+//   * "table" (the table-source runs of agent_scripts/gate_paramcheck.sh): the
+//     "minkowski" positions, hence no escape within 0.5 of coordinate time,
+//     but all three species and energies of 10-50 MeV, inside the weaklib
+//     energy axis. The momenta of the other two sets are O(1) in code units,
+//     about 1e60 MeV, which the range policy clamps on every lookup.
+//   * "outer faces" (the `escape-episodes` benchmark): packets a distance
+//     2^-12 from, or bitwise on, the faces of the [-1, 1]^3 domain, at cell
+//     centers along the other axes. Rows 0-3 cross -x, -y, -z and +x; row 4
+//     sits on the lower x face moving out at a grazing angle (its motion along
+//     x is below roundoff, so x alone never shows that it left), row 5 on it
+//     moving in; row 6 lands on it exactly when the first step (dt = 0.125)
+//     ends; row 7 stays in the interior and scatters.
+//   * "box face" (the `ghost-fold-driver-*` benchmarks): packets a distance
+//     2^-12 from, or bitwise on, the plane x = 0, at cell centers along y and
+//     z, all but the last crossing it into a cell where they interact. With
+//     the domain split into two boxes at x = 0 that cell is a ghost cell of
+//     the box holding the packet. Rows 0-4 are nu_e (absorbed), rows 5-6
+//     nu_e_bar (scattered), row 7 nu_x (crosses without an event). The
+//     momenta differ, so lost deposits cannot cancel in any channel.
 namespace {
 
 struct PacketFixture {
   double x, y, z;
   double px, py, pz;
+  int species = 0; // nu_e
 };
 
 } // namespace
@@ -277,10 +298,51 @@ extern "C" void MCNuX_SeedSyntheticPackets(CCTK_ARGUMENTS) {
       {3.0, 4.0, 7.0, 0.25, 0.5, 1.0},
       {5.0, 5.0, 2.5, 1.0, 1.0, 0.5},
   };
+  constexpr double MeV = 1.0 / energy_code_to_MeV; // in code units
+  constexpr int nue = static_cast<int>(Species::NuE);
+  constexpr int nueb = static_cast<int>(Species::NuEBar);
+  constexpr int nux = static_cast<int>(Species::NuX);
+  constexpr PacketFixture fixture_table[nfixture] = {
+      {0.125, 0.0, 0.0, 50.0 * MeV, 0.0, 0.0, nue},
+      {-0.125, 0.0, 0.0, -40.0 * MeV, 0.0, 0.0, nueb},
+      {0.0, 0.125, 0.0, 0.0, 50.0 * MeV, 0.0, nux},
+      {0.0, -0.125, 0.0, 0.0, -15.0 * MeV, 0.0, nue},
+      {0.0, 0.0, 0.125, 0.0, 0.0, 10.0 * MeV, nueb},
+      {0.0, 0.0, -0.125, 0.0, 0.0, -40.0 * MeV, nux},
+      {0.25, -0.25, 0.125, 12.0 * MeV, -16.0 * MeV, 0.0, nue},
+      {-0.0625, 0.1875, -0.25, 0.0, 12.0 * MeV, 9.0 * MeV, nux},
+  };
+  constexpr double gap = 1.0 / 4096.0; // distance from the outer or box face
+  // 2^-60: an outward momentum too small for one step to change x = -1.
+  constexpr double grazing = 1.0 / double(1LL << 60);
+  constexpr PacketFixture fixture_outer_faces[nfixture] = {
+      {-1.0 + gap, 0.125, 0.125, -1.0, 0.0, 0.0, nue},
+      {0.125, -1.0 + gap, 0.125, 0.0, -1.0, 0.0, nueb},
+      {0.125, 0.125, -1.0 + gap, 0.0, 0.0, -1.0, nue},
+      {1.0 - gap, 0.125, 0.125, 1.0, 0.0, 0.0, nue},
+      {-1.0, -0.125, 0.125, -grazing, 1.0, 0.0, nue},
+      {-1.0, 0.125, -0.125, 1.0, 0.0, 0.0, nue},
+      {-0.875, -0.125, -0.125, -1.0, 0.0, 0.0, nux},
+      {0.125, 0.125, 0.125, 0.5, -0.25, 0.125, nueb},
+  };
+  constexpr PacketFixture fixture_box_face[nfixture] = {
+      {-gap, 0.125, 0.125, 1.0, 0.0, 0.0, nue},
+      {gap, 0.125, 0.125, -2.0, 0.0, 0.0, nue},
+      {0.0, 0.125, 0.125, -0.5, 0.0, 0.0, nue},
+      {-gap, 0.125, 0.125, 1.5, 0.5, -0.25, nue},
+      {gap, 0.125, 0.125, -0.75, 0.25, 0.5, nue},
+      {-gap, 0.125, 0.125, 3.0, 0.0, 0.0, nueb},
+      {gap, 0.125, 0.125, -1.25, 0.0, 0.0, nueb},
+      {-gap, 0.125, 0.125, 0.625, 0.0, 0.0, nux},
+  };
   const PacketFixture *const fixture =
       CCTK_EQUALS(synthetic_packet_fixture, "schwarzschild")
           ? fixture_schwarzschild
-          : fixture_minkowski;
+      : CCTK_EQUALS(synthetic_packet_fixture, "table") ? fixture_table
+      : CCTK_EQUALS(synthetic_packet_fixture, "outer faces")
+          ? fixture_outer_faces
+      : CCTK_EQUALS(synthetic_packet_fixture, "box face") ? fixture_box_face
+                                                          : fixture_minkowski;
 
   const int nrows = packet_diag_size();
   if (nrows != nfixture)
@@ -313,7 +375,7 @@ extern "C" void MCNuX_SeedSyntheticPackets(CCTK_ARGUMENTS) {
       hd.rdata(PIdx::py)[i] = f.py;
       hd.rdata(PIdx::pz)[i] = f.pz;
       hd.rdata(PIdx::w)[i] = 1.0;
-      hd.idata(IntIdx::species)[i] = 0;
+      hd.idata(IntIdx::species)[i] = f.species;
       hd.idata(IntIdx::event_counter)[i] = 0;
       hd.m_idcpu[i] = amrex::SetParticleIDandCPU(i + 1, 0);
     }
@@ -522,7 +584,8 @@ extern "C" void MCNuX_SeedScatterboxPackets(CCTK_ARGUMENTS) {
 // ---------------------------------------------------------------------------
 
 // One transport step of free streaming for every packet: per tile, one
-// device kernel applying geodesic_step_cellwise (RK4 on the [MCNX-GEO-01]
+// device kernel applying FreeStreamAdvance of mcnux_advance.hxx —
+// geodesic_step_cellwise (RK4 on the [MCNX-GEO-01]
 // RHS with the trilinear gather of [MCNX-GEO-03], sub-stepped at cell-face
 // crossings so every RK4 piece integrates one smooth trilinear polynomial —
 // see mcnux_geodesic.hxx) over the coarsest-level Delta t (cctk_delta_time
@@ -561,35 +624,9 @@ extern "C" void MCNuX_GeodesicPush(CCTK_ARGUMENTS) {
                                    const VertexMetricGather gather) {
     const long np = pti.numParticles();
     const auto ptd = pti.GetParticleTile().getParticleTileData();
+    const FreeStreamAdvance advance{gather, esc_ptr};
     amrex::ParallelFor(np, [=] AMREX_GPU_DEVICE(long ip) noexcept {
-      double x[3] = {ptd.rdata(PIdx::x)[ip], ptd.rdata(PIdx::y)[ip],
-                     ptd.rdata(PIdx::z)[ip]};
-      double p[3] = {ptd.rdata(PIdx::px)[ip], ptd.rdata(PIdx::py)[ip],
-                     ptd.rdata(PIdx::pz)[ip]};
-      // Pre-step position: the last-in-domain metric anchor of the escape
-      // energy tally (mcnux_escape.hxx convention).
-      const double x0[3] = {x[0], x[1], x[2]};
-      geodesic_step_cellwise(gather, x, p, dt);
-      if (outside_domain(x, gather.prob_lo, gather.prob_hi)) {
-        const MetricSnapshot m = gather(x0[0], x0[1], x0[2]);
-        const InverseSpatialMetric gu = spatial_metric_inverse(m.g);
-        const double pt_up = p_t_closure(p[0], p[1], p[2], gu, m.alpha);
-        const int sidx = ptd.idata(IntIdx::species)[ip];
-        const double N = ptd.rdata(PIdx::w)[ip];
-        amrex::Gpu::Atomic::AddNoRet(
-            &esc_ptr[escape_slot(sidx, escape_channel_count)], 1.0);
-        amrex::Gpu::Atomic::AddNoRet(
-            &esc_ptr[escape_slot(sidx, escape_channel_number)], N);
-        amrex::Gpu::Atomic::AddNoRet(
-            &esc_ptr[escape_slot(sidx, escape_channel_energy)], N * pt_up);
-        amrex::particle_impl::make_invalid(ptd.m_idcpu[ip]);
-      }
-      ptd.rdata(PIdx::x)[ip] = x[0];
-      ptd.rdata(PIdx::y)[ip] = x[1];
-      ptd.rdata(PIdx::z)[ip] = x[2];
-      ptd.rdata(PIdx::px)[ip] = p[0];
-      ptd.rdata(PIdx::py)[ip] = p[1];
-      ptd.rdata(PIdx::pz)[ip] = p[2];
+      advance(ptd, ip, dt);
     });
   });
   amrex::Gpu::streamSynchronize();
@@ -599,12 +636,7 @@ extern "C" void MCNuX_GeodesicPush(CCTK_ARGUMENTS) {
 
   // Fold the step's escapes into the run-cumulative tally (per-step +=,
   // never reset; surfaced by MCNuX_EscapeDiag when gated on).
-  {
-    std::vector<double> esc_host(escape_num_slots, 0.0);
-    amrex::Gpu::copy(amrex::Gpu::deviceToHost, esc_dev.begin(), esc_dev.end(),
-                     esc_host.begin());
-    escape_run_tally().add_slots(esc_host.data());
-  }
+  fold_escape_tally(esc_dev);
 
   fill_packet_diag(groups, {pk_x, pk_y, pk_z, pk_px, pk_py, pk_pz, pk_pt},
                    packet_diag_size());

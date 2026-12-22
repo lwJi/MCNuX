@@ -1,0 +1,68 @@
+# clamp-diag — the table-range clamp counters, counted in device kernels and
+# reported at runtime ([MCNX-GPU-11] of specs/particle-container-and-gpu.md,
+# [MCNX-OPA-06] of specs/opacity-eos-evaluation.md), as a Cactus regression
+# test.
+#
+# MCNuX_ClampFixture evaluates small synthetic tables at pinned states
+# (src/mcnux_synth_tables.hxx); no production table is needed. Expected totals,
+# derived by hand:
+#   * it 0: nothing evaluated; all zero.
+#   * it 1: states inside the tables' range, and states below the transparency
+#     floor whose other coordinates are all out of range. Neither counts; all
+#     zero.
+#   * it 2 and 3, each: 2 launches x 100 repeats x 3 species = 600 sweeps over
+#     five out-of-range states
+#         E high | E low, T low | T high | E high, rho high, T low, Ye low |
+#         T high, Ye high
+#     which clamp E 3, rho 1, T 4 and Ye 2 times per sweep.
+#
+#     row (axis)    it 0   it 1   it 2   it 3
+#     0  E             0      0   1800   3600
+#     1  rho           0      0    600   1200
+#     2  T             0      0   2400   4800
+#     3  Ye            0      0   1200   2400
+#
+# The fixture aborts if a coefficient is not finite, or if the coefficients
+# below the floor are not zero.
+
+ActiveThorns = "
+    CarpetX
+    IOUtil
+    ODESolvers
+    ADMBaseX
+    HydroBaseX
+    MCNuX
+"
+
+# Mandatory for any MCNuX run: CarpetX's own CCTK_PARAMCHECK routine rejects
+# every other presync mode.
+Cactus::presync_mode = "mixed-error"
+
+# The subject of this benchmark.
+MCNuX::test_clamp_fixture = yes
+MCNuX::test_clamp_diag = yes
+
+# No packets, and no table load: the fixture brings its own tables.
+MCNuX::opacity_source = "analytic"
+
+# The grid exists only because the driver needs one.
+CarpetX::ncells_x = 8
+CarpetX::ncells_y = 8
+CarpetX::ncells_z = 8
+
+Cactus::cctk_itlast = 3
+
+IO::out_dir = $parfile
+IO::out_every = 1
+IO::parfile_write = no
+
+# Keep the column-label header but drop IOUtil's creation date, hostname, and
+# absolute parameter-file path (see unit-selftest.par).
+IO::out_fileinfo = "axis labels"
+
+CarpetX::out_metadata = no
+
+# The golden data, one file per iteration.
+CarpetX::out_tsv_vars = "
+    MCNuX::mcnux_clamp_diag
+"
