@@ -57,6 +57,7 @@
 #include "mcnux_deposit.hxx"
 #include "mcnux_emission.hxx" // packet_rng_key
 #include "mcnux_escape.hxx"
+#include "mcnux_eventlog.hxx"
 #include "mcnux_fluid.hxx"
 #include "mcnux_geodesic.hxx"
 #include "mcnux_interactions.hxx"
@@ -192,6 +193,18 @@ extern "C" void MCNuX_EpisodeDriver(CCTK_ARGUMENTS) {
       test_stats_scatterbox ? scatterbox_num_slots : 0, 0.0);
   double *const sb_ptr = test_stats_scatterbox ? sb_dev.data() : nullptr;
 
+  // Step-scoped per-packet event log (mcnux_eventlog.hxx; the
+  // `interactions-fixedseed` benchmark). Same gating as sb_ptr: a null row
+  // pointer unless test_event_log. The per-step record is emptied here and
+  // only here; the creation-step remainder pass adds to it later in the step.
+  reset_event_log_step();
+  const int ev_capacity = test_event_log ? event_log_capacity() : 0;
+  amrex::Gpu::DeviceVector<double> ev_dev(
+      std::size_t(ev_capacity) * event_row_width, 0.0);
+  amrex::Gpu::DeviceVector<int> ev_count_dev(1, 0);
+  const EventLogSink ev_sink{test_event_log ? ev_dev.data() : nullptr,
+                             ev_count_dev.data(), ev_capacity};
+
   // The driver hands out the mutable source-term MultiFabs through write
   // scopes held for the whole walk (mcnux_gather.hxx; this routine declares
   // no WRITES: on the two groups in schedule.ccl).
@@ -236,7 +249,7 @@ extern "C" void MCNuX_EpisodeDriver(CCTK_ARGUMENTS) {
     const EpisodeAdvance advance{mgather,  fgather, views,     src,
                                  ap,       trp,     table_eval, S,
                                  dV,       dt_step, trp_dt_c,  audit_ptr,
-                                 esc_ptr,  sb_ptr};
+                                 esc_ptr,  sb_ptr,  ev_sink};
     amrex::ParallelFor(np, [=] AMREX_GPU_DEVICE(long ip) noexcept {
       advance(ptd, ip, dt_step);
     });
@@ -252,6 +265,8 @@ extern "C" void MCNuX_EpisodeDriver(CCTK_ARGUMENTS) {
   // Fold the device audit into the step accumulator reset above, and the
   // step's escapes into the run-cumulative tally ([MCNX-GPU-05]).
   fold_episode_audit(audit_dev, "driver");
+  if (test_event_log)
+    fold_event_log(ev_dev, ev_count_dev, audit_dev, "driver");
   fold_escape_tally(esc_dev);
   if (table_mode)
     fold_clamp_counters(clamps);

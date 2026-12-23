@@ -28,6 +28,7 @@
 #include "mcnux_deposit.hxx"
 #include "mcnux_emission.hxx" // packet_rng_key
 #include "mcnux_escape.hxx"
+#include "mcnux_eventlog.hxx"
 #include "mcnux_fluid.hxx"
 #include "mcnux_geodesic.hxx"
 #include "mcnux_interactions.hxx"
@@ -155,6 +156,10 @@ struct EpisodeAdvance {
   double *audit_ptr; // episode_audit_num_slots device slots
   double *esc_ptr;   // escape_num_slots device slots
   double *sb_ptr;    // stats-scatterbox slots, or null (no statistics)
+  // Per-packet event log (mcnux_eventlog.hxx), off when its row pointer is
+  // null. Every construction site must pass it: an omitted trailing member
+  // is silently null and drops that pass's episodes from the log.
+  EventLogSink ev;
 
   AMREX_GPU_DEVICE AMREX_FORCE_INLINE void
   operator()(const PacketTileData &ptd, const long ip,
@@ -329,18 +334,37 @@ struct EpisodeAdvance {
       dt_rem -= out.dt_event;
       amrex::Gpu::Atomic::AddNoRet(&audit_ptr[11], 1.0); // episode count
 
+      // Event log: one row per episode, appended where the episode ends
+      // (the five sites below). Rows carry the uniforms held in eu/su — no
+      // draw is made for the log.
+      const auto log_eventless = [&](const int kind) noexcept {
+        ev.append(make_event_row(q, e, kind, eu.u_s, eu.u_a, event_undrawn,
+                                 event_undrawn, static_cast<int>(s), N,
+                                 fluid_frame_energy_MeV(nu_code), out.dt_event,
+                                 x, p, pt_up, 0.0, 0.0));
+      };
+
       // Domain exit ([MCNX-GPU-05]): a packet that has left takes part in no
       // further event. This precedes the event branches because the inflated
       // exit time lets an event win the competition with x already across the
       // face; [MCNX-INT-02] fires an event only before the exit.
-      if (outside_domain(x, mgather.prob_lo, mgather.prob_hi))
+      if (outside_domain(x, mgather.prob_lo, mgather.prob_hi)) {
+        if (ev.on())
+          log_eventless(event_kind_escape);
         break;
+      }
 
       // (7) Branch on the outcome.
-      if (out.kind == EpisodeEnd::StepEnd)
+      if (out.kind == EpisodeEnd::StepEnd) {
+        if (ev.on())
+          log_eventless(event_kind_step_end);
         break;
-      if (out.kind == EpisodeEnd::CellExit)
+      }
+      if (out.kind == EpisodeEnd::CellExit) {
+        if (ev.on())
+          log_eventless(event_kind_cell_exit);
         continue; // new episode, undrawn remainder discarded
+      }
       if (out.kind == EpisodeEnd::Absorb) {
         // Absorption ([MCNX-INT-03]): deposit the packet's FULL content
         // (-N p^t, -N p_i, -l_s N via absorption_delta — no weight decay,
@@ -366,6 +390,8 @@ struct EpisodeAdvance {
         amrex::Gpu::Atomic::AddNoRet(&audit_ptr[8], detail::cabs(d.dPz));
         amrex::Gpu::Atomic::AddNoRet(&audit_ptr[9], detail::cabs(d.dL));
         amrex::Gpu::Atomic::AddNoRet(&audit_ptr[13], 1.0); // absorb count
+        if (ev.on())
+          log_eventless(event_kind_absorb);
         amrex::particle_impl::make_invalid(ptd.m_idcpu[ip]);
         break;
       }
@@ -400,6 +426,22 @@ struct EpisodeAdvance {
       p[0] = p_out.px;
       p[1] = p_out.py;
       p[2] = p_out.pz;
+      if (ev.on()) {
+        // Elasticity and null identity of the outgoing momentum
+        // (neutrino-matter-interactions.md, Verification, "Elasticity"),
+        // both relative, with the episode's frozen metric and u^mu: nu
+        // recomputed from p_out against the incoming nu, and the null
+        // closure p^t of p_out's spatial part against p_out.pt.
+        const double nu_back =
+            fluid_frame_energy(ms.alpha, ms.beta, p, p_out.pt, u4);
+        const double pt_closed = p_t_closure(p[0], p[1], p[2], gu, ms.alpha);
+        ev.append(make_event_row(
+            q, e, event_kind_scatter, eu.u_s, eu.u_a, su.u1, su.u2,
+            static_cast<int>(s), N, fluid_frame_energy_MeV(nu_code),
+            out.dt_event, x, p, p_out.pt,
+            detail::cabs(nu_back - nu_code) / nu_code,
+            detail::cabs(pt_closed - p_out.pt) / p_out.pt));
+      }
       deposit_delta(views, ic[0], ic[1], ic[2], d, dV, dt_step);
       amrex::Gpu::Atomic::AddNoRet(&audit_ptr[0], d.dPt);
       amrex::Gpu::Atomic::AddNoRet(&audit_ptr[1], d.dPx);

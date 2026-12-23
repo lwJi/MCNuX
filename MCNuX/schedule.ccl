@@ -400,6 +400,33 @@ if (test_escape_tallies)
   } "Mirror the run-cumulative per-species escape tallies into the diagnostic table"
 }
 
+# Per-packet event log and draw-map audit ([MCNX-VER-06], [MCNX-INT-06]; the
+# `interactions-fixedseed` benchmark). Same block shape as the escape table
+# above. The in-step leg runs AFTER MCNuX_AddToSourceTerms, i.e. after both
+# routines that run episodes (MCNuX_EpisodeDriver, and the creation-step
+# remainder pass inside MCNuX_Emission) have folded their rows. The record is
+# TU-local state in mcnux_eventlog.cxx, not a grid variable.
+
+if (test_event_log)
+{
+  STORAGE: mcnux_event_log
+
+  SCHEDULE MCNuX_EventLog AT initial
+  {
+    LANG: C
+    OPTIONS: global
+    WRITES: MCNuX::mcnux_event_log(everywhere)
+  } "Fill the per-packet event log (initial data: no episode has run)"
+
+  SCHEDULE MCNuX_EventLog IN MCNuX_TransportStep AFTER MCNuX_AddToSourceTerms
+  {
+    LANG: C
+    OPTIONS: global
+    READS: MCNuX::mcnux_event_log(everywhere)
+    WRITES: MCNuX::mcnux_event_log(everywhere)
+  } "Write and audit the per-packet event log of this transport step"
+}
+
 # Table-range clamp counters of specs/particle-container-and-gpu.md
 # [MCNX-GPU-11] (the `clamp-diag` benchmark). The fixture evaluates synthetic
 # tables at pinned states; it touches no grid variable, hence no READS:/WRITES:.

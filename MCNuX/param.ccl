@@ -331,6 +331,25 @@ BOOLEAN test_escape_tallies "Mirror the run-cumulative per-species escape tallie
 {
 } "no"
 
+# Per-packet event log and draw-map audit
+# (specs/verification-suite-design.md [MCNX-VER-06], the
+# `interactions-fixedseed` benchmark; specs/neutrino-matter-interactions.md
+# [MCNX-INT-06]). test_event_log = yes makes every sampling episode of the
+# episode driver and of the creation-step remainder pass append one row
+# (packet key, event counter, outcome, the uniforms held, packet weight and
+# species, state after the episode) to a per-step record, and schedules
+# MCNuX_EventLog once per transport step, which writes the record to
+# MCNuX::mcnux_event_log and aborts the run on any departure from the
+# [MCNX-INT-06] draw map, from the 1e-14 elasticity/null bound at a
+# scattering, or from per-packet weight/species immutability. Requires
+# enable_interactions. Off by default — verification scaffolding — and
+# STEERABLE=NEVER, because the table's storage and the routine's scheduling
+# are decided from it at startup.
+
+BOOLEAN test_event_log "Log every sampling episode per packet and audit the log against the interaction draw map" STEERABLE=NEVER
+{
+} "no"
+
 # Table-range clamp counters of specs/particle-container-and-gpu.md
 # [MCNX-GPU-11] (the `clamp-diag` benchmark). test_clamp_diag = yes reports the
 # run totals per axis, once per transport step, in MCNuX::mcnux_clamp_diag and

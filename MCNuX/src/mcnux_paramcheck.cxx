@@ -142,6 +142,18 @@ extern "C" void MCNuX_ParamCheck(CCTK_ARGUMENTS) {
   // driver-must-run reasoning and the same hard-coded-ids-1..N seeder
   // hazard; additionally the beam seeder itself collides — both seeders
   // write ids 1..N with cpu 0 and would double-seed the population).
+  // Event-log guard ([MCNX-VER-06]): the log's rows are the episodes of
+  // EpisodeAdvance, which only runs with the episode driver on.
+  if (test_event_log && !enable_interactions)
+    CCTK_VERROR(
+        "MCNuX::test_event_log = yes requires MCNuX::enable_interactions = "
+        "yes: the per-packet event log records the sampling episodes of the "
+        "episode driver and of the creation-step remainder pass "
+        "([MCNX-INT-06], the `interactions-fixedseed` benchmark of "
+        "specs/verification-suite-design.md [MCNX-VER-06]); without "
+        "interactions there are no episodes to log. Enable interactions, or "
+        "turn the event log off.");
+
   if (test_stats_scatterbox && !enable_interactions)
     CCTK_VERROR(
         "MCNuX::test_stats_scatterbox = yes requires "
