@@ -1,0 +1,86 @@
+# Non-harness gate parfile: emission with a level limit of 1
+# ([MCNX-PKT-02], [MCNX-HYD-05] multi-level refusal).
+#
+# Valid control twin of multilevel_emission_abort.par: with a single level
+# this run is expected to pass CCTK_PARAMCHECK, stay single-level although
+# every cell is tagged for refinement, and take one emitting transport step.
+# It is driven by agent_scripts/gate_paramcheck.sh.
+#
+# This file and multilevel_emission_abort.par must stay identical except for
+# the single CarpetX::max_num_levels line at the bottom.
+
+# ODESolvers and TestMCNuX supply the initial data (metric, fluid) that the
+# emission loop reads. CarpetXRegrid zeroes the regrid error; with the
+# threshold below every cell is tagged for refinement wherever a second level
+# is allowed.
+ActiveThorns = "
+    CarpetX
+    CarpetXRegrid
+    IOUtil
+    ODESolvers
+    ADMBaseX
+    HydroBaseX
+    MCNuX
+    TestMCNuX
+"
+
+Cactus::presync_mode = "mixed-error"
+
+# One step is enough to show that the valid twin emits.
+Cactus::cctk_itlast = 1
+
+# Emission only: no episode driver, no fixture packets.
+MCNuX::enable_interactions = no
+MCNuX::enable_emission = yes
+MCNuX::test_synthetic_packets = no
+MCNuX::test_event_log = no
+MCNuX::trapped_scheme = "explicit"
+MCNuX::rng_seed = 1296518744
+MCNuX::E_p = 10.0
+
+# nu_e only. kappa_a0 must stay non-zero (eta is proportional to it) but is
+# far too small to absorb anything.
+MCNuX::opacity_source = "analytic"
+MCNuX::kappa_a0[0] = 1.0e-30
+MCNuX::eta_scale[0] = 4.5e-21
+MCNuX::eta_scale[1] = 0.0
+MCNuX::eta_scale[2] = 0.0
+
+# Flat background; one hot corner cell inside a cold ambient.
+ADMBaseX::initial_data = "Cartesian Minkowski"
+ADMBaseX::initial_lapse = "one"
+ADMBaseX::initial_shift = "zero"
+HydroBaseX::initial_hydro = "uniform sphere"
+TestMCNuX::rho0 = 1.0e12
+TestMCNuX::T0 = 5.0
+TestMCNuX::Ye0 = 0.25
+TestMCNuX::rho_amb = 1.0e6
+TestMCNuX::T_amb = 1.0
+TestMCNuX::Ye_amb = 0.45
+TestMCNuX::sphere_x0 = 0.875
+TestMCNuX::sphere_y0 = 0.875
+TestMCNuX::sphere_z0 = 0.875
+TestMCNuX::sphere_radius = 0.1
+
+CarpetX::ncells_x = 8
+CarpetX::ncells_y = 8
+CarpetX::ncells_z = 8
+
+# The log is the only observable: no file output.
+IO::parfile_write = no
+CarpetX::out_metadata = no
+CarpetX::out_performance = no
+
+# Neumann outer boundaries and the zero threshold as in
+# multilevel_freestream_ok.par: the setup that does build a second level when
+# one is allowed.
+CarpetX::boundary_x = "neumann"
+CarpetX::boundary_y = "neumann"
+CarpetX::boundary_z = "neumann"
+CarpetX::boundary_upper_x = "neumann"
+CarpetX::boundary_upper_y = "neumann"
+CarpetX::boundary_upper_z = "neumann"
+CarpetX::regrid_error_threshold = 0.0
+
+# The switch under test: the level limit.
+CarpetX::max_num_levels = 1

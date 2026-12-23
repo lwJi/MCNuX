@@ -7,6 +7,11 @@
 #     with the emission loop;
 #   - [MCNX-GPU-05]: a periodic domain (CarpetX::periodic = yes) with
 #     transport active, since packets are not wrapped at periodic faces;
+#   - [MCNX-PKT-02], [MCNX-HYD-05]: more than one refinement level allowed
+#     (CarpetX::max_num_levels > 1) with emission, a depositing path or the
+#     ledger closure on, since none of them masks cells covered by a finer
+#     level; a two-level run that only free-streams synthetic packets must
+#     still run;
 # and the table load of MCNuX_LoadTables:
 #   - [MCNX-GPU-08], [MCNX-OPA-08]: a missing or structurally malformed
 #     weaklib table, and exactly one load per table in a valid run;
@@ -497,6 +502,32 @@ gate_case 'CarpetX::periodic' \
   periodic_transport_abort 'MCNuX transport requires a non-periodic domain, but this run sets CarpetX::periodic = yes' \
   periodic_transport_ok 'MCNuX transport step 2:' 'MCNuX seeded 8 synthetic packets'
 
+# [MCNX-PKT-02], [MCNX-HYD-05] single-level requirement of the emitting and
+# depositing paths. The emission pair differs in the level limit; both twins
+# tag every cell for refinement, so the valid one must report one level. The
+# other three switches are each flipped on in a copy of one two-level
+# free-streaming run, which itself must run with two levels.
+multilevel='MCNuX emission, deposition and ledger closure require a single refinement level'
+gate_case 'CarpetX::max_num_levels' \
+  multilevel_emission_abort "$multilevel" \
+  multilevel_emission_ok 'MCNuX transport step 1: iteration 1,' 'max levels = 1' \
+  'MCNuX emission step 0: created'
+check_run multilevel_freestream_ok 'MCNuX transport step 2:' 'max levels = 2' || rc=1
+for switch in 'interactions:MCNuX::enable_interactions' \
+              'closure:MCNuX::test_ledger_closure' \
+              'deposit:MCNuX::test_synthetic_deposit'; do
+  abort_case "${switch#*:}" "multilevel_${switch%%:*}_abort" "$multilevel" \
+    multilevel_freestream_ok
+done
+# The refusal names the level limit of the run.
+for name in emission interactions closure deposit; do
+  if ! grep -qF 'but this run sets CarpetX::max_num_levels = 2' \
+       "$outdir/multilevel_${name}_abort.log" 2> /dev/null; then
+    echo "✗ multilevel_${name}_abort: the error does not name CarpetX::max_num_levels = 2"
+    rc=1
+  fi
+done
+
 # [MCNX-INT-02] episode cap, once per pass that runs the sampling-episode
 # loop. The key is a regular expression in check_twins, hence the escapes. The
 # cap's value is not repeated here: the message names the constant.
@@ -697,7 +728,7 @@ else
 fi
 
 if [ "$rc" -eq 0 ]; then
-  echo "✓ gate paramcheck (MCNX-CTX-06, MCNX-INT-02, MCNX-GPU-05, MCNX-GPU-10, fixture collision, MCNX-GPU-08, MCNX-GPU-09, MCNX-GPU-11, MCNX-OPA-04, MCNX-PKT-03, MCNX-TRP-04, MCNX-TRP-05$skipped)"
+  echo "✓ gate paramcheck (MCNX-CTX-06, MCNX-INT-02, MCNX-GPU-05, MCNX-PKT-02, MCNX-HYD-05, MCNX-GPU-10, fixture collision, MCNX-GPU-08, MCNX-GPU-09, MCNX-GPU-11, MCNX-OPA-04, MCNX-PKT-03, MCNX-TRP-04, MCNX-TRP-05$skipped)"
 else
   echo "✗ gate paramcheck failed — logs: $outdir/<parfile name>.log" >&2
 fi

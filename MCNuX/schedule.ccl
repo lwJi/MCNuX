@@ -10,7 +10,7 @@ SCHEDULE MCNuX_ParamCheck AT CCTK_PARAMCHECK
 {
   LANG: C
   OPTIONS: global
-} "Abort when CarpetX subcycling is enabled (MCNuX transport is single-rate)"
+} "Abort on parameter combinations MCNuX does not support (subcycling, periodic transport, refined emission or deposition, fixture conflicts)"
 
 # Once-per-run load and device upload of the baseline weaklib tables
 # (specs/particle-container-and-gpu.md [MCNX-GPU-08], [MCNX-GPU-09]), only in runs that
