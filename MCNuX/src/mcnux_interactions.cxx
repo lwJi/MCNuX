@@ -220,6 +220,10 @@ extern "C" void MCNuX_EpisodeDriver(CCTK_ARGUMENTS) {
   // no WRITES: on the two groups in schedule.ccl).
   SourceWriteScopes source_writes(sgroups, "MCNuX_EpisodeDriver");
 
+  // The per-step packet motion bound ([MCNX-GPU-05] excursion bound,
+  // mcnux_excursion.hxx).
+  ExcursionGuard excursion("episode driver");
+
   for_each_packet_tile_raw([&](const CarpetX::level_t level, PacketContainer &,
                                const PacketIter &pti) {
     const long np = pti.numParticles();
@@ -259,11 +263,16 @@ extern "C" void MCNuX_EpisodeDriver(CCTK_ARGUMENTS) {
     const EpisodeAdvance advance{mgather,  fgather, views,     src,
                                  ap,       trp,     table_eval, S,
                                  dV,       dt_step, trp_dt_c,  audit_ptr,
-                                 esc_ptr,  sb_ptr,  ev_sink};
+                                 esc_ptr,  sb_ptr,  ev_sink,
+                                 excursion.bound(level, pti.validbox()),
+                                 excursion.counts()};
     amrex::ParallelFor(np, [=] AMREX_GPU_DEVICE(long ip) noexcept {
       advance(ptd, ip, dt_step);
     });
   });
+  // Abort on a violation before anything consumes the step's packets or
+  // source terms.
+  excursion.fold();
   // Deposits made past a box face go to the cells that own them
   // ([MCNX-HYD-02]).
   source_writes.fold_ghosts();

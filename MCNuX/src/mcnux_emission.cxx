@@ -250,6 +250,11 @@ extern "C" void MCNuX_Emission(CCTK_ARGUMENTS) {
   // no WRITES: on the two groups in schedule.ccl).
   SourceWriteScopes source_writes(sgroups, "MCNuX_Emission");
 
+  // The per-step packet motion bound of the remainder pass ([MCNX-GPU-05]
+  // excursion bound, mcnux_excursion.hxx). A new packet's starting box is the
+  // box of its creation cell. Allocated whether or not interactions are on.
+  ExcursionGuard excursion("creation-step remainder");
+
   for (int patch = 0; patch < num_packet_patches(); ++patch) {
     PacketContainer &pc = packet_population(patch);
     const int nlevels = CarpetX::num_levels(CarpetX::patch_t{patch});
@@ -607,18 +612,20 @@ extern "C" void MCNuX_Emission(CCTK_ARGUMENTS) {
         // packets the push/episode driver already advanced this step and must
         // not be touched; slot numbers are valid only until Redistribute().
         // -------------------------------------------------------------
+        const ExcursionBound xbound = excursion.bound(level_h, bx);
+        amrex::Long *const exc_ptr = excursion.counts();
         if (enable_interactions) {
           const EpisodeAdvance advance{mgather, fgather,    views,   src,
                                        ap,      trp,        table_eval, S,
                                        dV,      dt,         trp_dt_c,
                                        ep_audit_ptr, esc_ptr, nullptr,
-                                       ev_sink};
+                                       ev_sink, xbound,    exc_ptr};
           amrex::ParallelFor(total,
                              [=] AMREX_GPU_DEVICE(amrex::Long ord) noexcept {
                                advance(ptd, old_np + ord, remainder_ptr[ord]);
                              });
         } else {
-          const FreeStreamAdvance advance{mgather, esc_ptr};
+          const FreeStreamAdvance advance{mgather, esc_ptr, xbound, exc_ptr};
           amrex::ParallelFor(total,
                              [=] AMREX_GPU_DEVICE(amrex::Long ord) noexcept {
                                advance(ptd, old_np + ord, remainder_ptr[ord]);
@@ -631,6 +638,11 @@ extern "C" void MCNuX_Emission(CCTK_ARGUMENTS) {
       }
     }
   }
+
+  // Abort on a violation before anything consumes the step's packets or
+  // source terms. After all boxes: a box that created nothing skipped the
+  // synchronization at its end, and fold() synchronizes.
+  excursion.fold();
 
   // Deposits the remainder pass made past a box face go to the cells that own
   // them ([MCNX-HYD-02]); after all boxes, since any box can deposit into a

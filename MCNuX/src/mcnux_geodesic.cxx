@@ -626,16 +626,24 @@ extern "C" void MCNuX_GeodesicPush(CCTK_ARGUMENTS) {
   amrex::Gpu::DeviceVector<double> esc_dev(escape_num_slots, 0.0);
   double *const esc_ptr = esc_dev.data();
 
-  for_each_packet_tile(groups, [&](PacketContainer &, int, const PacketIter &pti,
-                                   const VertexMetricGather gather) {
+  // The per-step packet motion bound ([MCNX-GPU-05] excursion bound,
+  // mcnux_excursion.hxx), for both schedule blocks of this routine.
+  ExcursionGuard excursion("geodesic push");
+
+  for_each_packet_tile_raw([&](const CarpetX::level_t level, PacketContainer &,
+                               const PacketIter &pti) {
     const long np = pti.numParticles();
     const auto ptd = pti.GetParticleTile().getParticleTileData();
-    const FreeStreamAdvance advance{gather, esc_ptr};
+    const VertexMetricGather gather = make_gather(level, groups, pti);
+    const FreeStreamAdvance advance{gather, esc_ptr,
+                                    excursion.bound(level, pti.validbox()),
+                                    excursion.counts()};
     amrex::ParallelFor(np, [=] AMREX_GPU_DEVICE(long ip) noexcept {
       advance(ptd, ip, dt);
     });
   });
-  amrex::Gpu::streamSynchronize();
+  // Abort on a violation before Redistribute() consumes the step's packets.
+  excursion.fold();
 
   for (int patch = 0; patch < num_packet_patches(); ++patch)
     packet_population(patch).Redistribute();

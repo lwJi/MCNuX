@@ -10,6 +10,16 @@
 //     punctuated by cell crossings, elastic scattering, and absorption).
 // Both end with the escape check of [MCNX-GPU-05] and the state write-back.
 //
+// Both also enforce the excursion-bound clause of [MCNX-GPU-05]
+// (mcnux_excursion.hxx): every position or cell at which they gather the
+// metric, read the fluid state or deposit, and the end-of-step position, is
+// classified against the bound of the packet's starting box BEFORE the
+// access. Beyond the bound and outside the domain the packet takes the escape
+// path; beyond it inside the domain the packet is counted into exc_ptr, moves
+// and deposits no further, and the caller's ExcursionGuard::fold
+// (mcnux_gather.hxx) aborts the run. xbound and exc_ptr are mandatory at
+// every construction site: the kernels dereference exc_ptr unconditionally.
+//
 // Callers: MCNuX_GeodesicPush (mcnux_geodesic.cxx) and MCNuX_EpisodeDriver
 // (mcnux_interactions.cxx) advance pre-existing packets by the full transport
 // step; the remainder pass of MCNuX_Emission (mcnux_emission.cxx) advances
@@ -29,6 +39,7 @@
 #include "mcnux_emission.hxx" // packet_rng_key
 #include "mcnux_escape.hxx"
 #include "mcnux_eventlog.hxx"
+#include "mcnux_excursion.hxx"
 #include "mcnux_fluid.hxx"
 #include "mcnux_geodesic.hxx"
 #include "mcnux_interactions.hxx"
@@ -119,6 +130,10 @@ tally_and_remove_escape(const PacketTileData &ptd, const long ip,
 struct FreeStreamAdvance {
   VertexMetricGather gather;
   double *esc_ptr; // escape_num_slots device slots
+  // Excursion bound of the packet's starting box and the mover's step record
+  // (excursion_num_slots device slots; never null).
+  ExcursionBound xbound;
+  amrex::Long *exc_ptr;
 
   AMREX_GPU_DEVICE AMREX_FORCE_INLINE void
   operator()(const PacketTileData &ptd, const long ip,
@@ -130,8 +145,27 @@ struct FreeStreamAdvance {
     // Pre-step position: the last-in-domain metric anchor of the escape
     // energy tally (mcnux_escape.hxx convention).
     const double x0[3] = {x[0], x[1], x[2]};
-    geodesic_step_cellwise(gather, x, p, dt_start);
-    if (outside_domain(x, gather.prob_lo, gather.prob_hi))
+    // The starting position must itself be within the bound: it anchors the
+    // first gather and the escape tally. It is, for a packet that the last
+    // Redistribute() or the creation loop placed in this tile; one that is
+    // not has no checked position to gather at, whether or not it lies
+    // outside the domain, so it is counted as a violation and left alone.
+    ExcursionCheck chk =
+        classify_position(xbound, x, gather.prob_lo, gather.prob_hi, gather.dx);
+    if (!chk.within()) {
+      record_excursion(exc_ptr, chk);
+      return;
+    }
+    chk = geodesic_step_cellwise(gather, xbound, x, p, dt_start);
+    // The end-of-step position (the last sub-step can end anywhere: on the
+    // sub-step cap it takes the whole remainder).
+    if (chk.within())
+      chk = classify_position(xbound, x, gather.prob_lo, gather.prob_hi,
+                              gather.dx);
+    if (chk.outcome == Excursion::Violation)
+      record_excursion(exc_ptr, chk);
+    else if (chk.outcome == Excursion::Escape ||
+             outside_domain(x, gather.prob_lo, gather.prob_hi))
       tally_and_remove_escape(ptd, ip, gather, x0, p, esc_ptr);
     ptd.rdata(PIdx::x)[ip] = x[0];
     ptd.rdata(PIdx::y)[ip] = x[1];
@@ -168,6 +202,10 @@ struct EpisodeAdvance {
   // null. Every construction site must pass it: an omitted trailing member
   // is silently null and drops that pass's episodes from the log.
   EventLogSink ev;
+  // Excursion bound of the packet's starting box and the mover's step record
+  // (excursion_num_slots device slots; never null).
+  ExcursionBound xbound;
+  amrex::Long *exc_ptr;
 
   AMREX_GPU_DEVICE AMREX_FORCE_INLINE void
   operator()(const PacketTileData &ptd, const long ip,
@@ -185,6 +223,18 @@ struct EpisodeAdvance {
         std::uint64_t(amrex::particle_impl::unpack_id(ptd.m_idcpu[ip])),
         std::uint64_t(amrex::particle_impl::unpack_cpu(ptd.m_idcpu[ip])));
 
+    // Excursion bound ([MCNX-GPU-05]): the outcome that ended the loop, if a
+    // checked position or cell lay beyond the bound. The starting position
+    // must itself be within it (see FreeStreamAdvance): it is the first
+    // escape-tally anchor.
+    ExcursionCheck exc =
+        classify_position(xbound, x, mgather.prob_lo, mgather.prob_hi,
+                          mgather.dx);
+    if (!exc.within()) {
+      record_excursion(exc_ptr, exc);
+      return;
+    }
+
     double dt_rem = dt_start;
     // Last-in-domain position anchor of the escape energy tally
     // (mcnux_escape.hxx convention): refreshed at every episode start
@@ -201,6 +251,12 @@ struct EpisodeAdvance {
     int n_scat = 0;
     int it = 0;
     for (; it < max_episodes_per_step && dt_rem > 0.0; ++it) {
+      // The episode-start position, before the metric gather below and
+      // before it can become the escape-tally anchor.
+      exc = classify_position(xbound, x, mgather.prob_lo, mgather.prob_hi,
+                              mgather.dx);
+      if (!exc.within())
+        break;
       if (!outside_domain(x, mgather.prob_lo, mgather.prob_hi)) {
         x_last_inside[0] = x[0];
         x_last_inside[1] = x[1];
@@ -265,6 +321,14 @@ struct EpisodeAdvance {
         left_domain = true;
         break;
       }
+
+      // The episode cell after the entry adjustment: the fluid read and the
+      // deposits below index it. After the domain-exit test, which keeps
+      // precedence.
+      exc = classify_cell(xbound, ic, mgather.prob_lo, mgather.prob_hi,
+                          mgather.dx);
+      if (!exc.within())
+        break;
 
       // (2) [MCNX-INT-06]: e increments by 1 at EVERY episode start
       // (step start, post-scatter, cell crossing; creation left e = 0,
@@ -337,8 +401,27 @@ struct EpisodeAdvance {
       // (5) The [MCNX-INT-02] competition.
       const EpisodeOutcome out = compete_episode(dt_s, dt_a, dt_exit, dt_rem);
 
-      // (6) Advance the geodesic over the episode segment.
-      geodesic_step(mgather, x, p, out.dt_event);
+      // (6) Advance the geodesic over the episode segment. The RK4 stages
+      // gather on the unpinned anchor, so each stage position is checked
+      // before it is read (CheckedVertexGather); a segment with a stage
+      // beyond the bound is discarded whole — nothing applied, nothing
+      // deposited — and ends the loop.
+      {
+        const double x_seg[3] = {x[0], x[1], x[2]};
+        const double p_seg[3] = {p[0], p[1], p[2]};
+        ExcursionCheck stage{};
+        const CheckedVertexGather checked{
+            &mgather, xbound, {x[0], x[1], x[2]}, &stage};
+        geodesic_step(checked, x, p, out.dt_event);
+        if (!stage.within()) {
+          for (int d = 0; d < 3; ++d) {
+            x[d] = x_seg[d];
+            p[d] = p_seg[d];
+          }
+          exc = stage;
+          break;
+        }
+      }
       dt_rem -= out.dt_event;
       amrex::Gpu::Atomic::AddNoRet(&audit_ptr[11], 1.0); // episode count
 
@@ -486,11 +569,24 @@ struct EpisodeAdvance {
       amrex::Gpu::Atomic::AddNoRet(&sb_ptr[2], 1.0);
     }
 
+    // Excursion bound ([MCNX-GPU-05]): the end-of-step position of a packet
+    // that is still alive and that no check above has stopped; then the
+    // outcome. A violation is counted here, once per packet (the caller's
+    // fold aborts the run); the packet is neither removed nor tallied.
+    const bool alive = (ptd.m_idcpu[ip] >> 63) != 0;
+    if (alive && exc.within())
+      exc = classify_position(xbound, x, mgather.prob_lo, mgather.prob_hi,
+                              mgather.dx);
+    if (exc.outcome == Excursion::Violation)
+      record_excursion(exc_ptr, exc);
+    else if (exc.outcome == Excursion::Escape)
+      left_domain = true;
+
     // Escape check ([MCNX-GPU-05]), with the last-in-domain metric anchor for
     // p^t: the only tally site, for both domain exits of the loop. Skipped for
     // packets the Absorb branch already invalidated (their validity bit is
     // clear); the caller's Redistribute() compacts both removal routes alike.
-    if ((ptd.m_idcpu[ip] >> 63) != 0 &&
+    if (alive && exc.outcome != Excursion::Violation &&
         (left_domain || outside_domain(x, mgather.prob_lo, mgather.prob_hi)))
       tally_and_remove_escape(ptd, ip, mgather, x_last_inside, p, esc_ptr);
 
