@@ -77,8 +77,8 @@ production GRMHD code is cited anywhere in this corpus. Reference artifacts:
   checksums (`CarpetX/CarpetX/src/schedule/checksums.cxx`) over valid data the routine
   did not declare it writes; a routine touching a group on which a `CarpetX::write`
   scope is already open is refused; and the schedule `OPTIONS` decode (`local` invokes
-  a routine once per (patch, level, component) tile, `level`/`global` invoke it
-  exactly once).
+  a routine once per (patch, level, component) tile, `level`/`global` invoke it once
+  per traversal of its schedule bin, covering every patch and level together).
 - `CarpetX/CarpetX/configuration.ccl` — `PROVIDES CarpetX { }` is an **empty** block: a
   build-order capability, no libraries;
   `CarpetX/TestProlongate/configuration.ccl` and
@@ -151,8 +151,12 @@ specs pin them; MCNuX additionally *reads* `CarpetX::use_subcycling` (via the
   walks tiles/boxes) is scheduled with `OPTIONS: level` (or `global`), never
   local-mode: the driver invokes a local-mode routine once per (patch, level,
   component) tile, so a self-walking routine scheduled local would have its walk nested
-  inside the driver's own tile loop, visiting tiles multiply. (`ODESolvers_Solve`'s
-  `OPTIONS: level` is the stack precedent.)
+  inside the driver's own tile loop, visiting tiles multiply. A `level`- or
+  `global`-mode routine is invoked once per traversal of its schedule bin, covering
+  every patch and level together — never once per (patch, level) and never once per
+  tile; under the single-rate pin of [MCNX-CTX-06] an in-step routine therefore runs
+  once per `CCTK_EVOL` iteration. (`ODESolvers_Solve`'s `OPTIONS: level` is the stack
+  precedent.)
 
 - **[MCNX-CTX-04] READS/WRITES declarations mandatory (obligation 3).** Every
   scheduled MCNuX routine declares every grid variable it touches to the driver's
@@ -233,7 +237,9 @@ specs pin them; MCNuX additionally *reads* `CarpetX::use_subcycling` (via the
   driver's checksum/poison error, proving the enforcement is live.
 - **Scheduling-mode check (exact).** On a pinned multi-box run (≥ 2 boxes per rank), a
   per-invocation counter in each container-walking routine shows exactly one invocation
-  per (patch, level) traversal — not one per tile — confirming [MCNX-CTX-03].
+  per traversal of the routine's schedule bin (per `CCTK_EVOL` iteration for in-step
+  routines), independent of the number of patches, levels and boxes — never one per
+  tile — confirming [MCNX-CTX-03].
 
 ### Mechanical (validator)
 

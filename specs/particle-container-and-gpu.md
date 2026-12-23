@@ -240,6 +240,15 @@ and compile-time components are equally admissible.
   positions have left the outer domain boundary are removed and tallied as escapes
   (per the `README.md` boundary policy) rather than redistributed.
 
+  **Interim rule (periodic domains).** A run with a periodic direction
+  (`CarpetX::periodic = yes` with any `CarpetX::periodic_<d> = yes`) and transport
+  active (emission, interactions, or the synthetic-packet fixture) aborts at
+  `CCTK_PARAMCHECK` with an error naming the parameter. A periodic run with none of the
+  three is not refused. Reason: the periodic shift is not applied to packets, so a
+  packet crossing a periodic face would be tallied and removed as an escape instead of
+  being wrapped. This is an interim default pending an owner decision, not a permanent
+  rule of the corpus; it is withdrawn when the periodic shift is implemented.
+
   **Excursion-bound clause of [MCNX-GPU-05] (per-step packet motion bound).** Between
   redistributions a packet stays in the tile of its *starting box* — the box that owns
   its position at the start of the step, or, for a packet created during the step, the
@@ -408,13 +417,17 @@ and compile-time components are equally admissible.
   rank, packets crossing box boundaries during the step) asserts after each step that
   the container's placement check passes (`OK()`—style: every packet's position is
   contained in the box/tile it is stored in, on the finest level covering it).
-- **Bounded-motion audit (exact).** In every deterministic benchmark, the
-  implementation's derived per-step motion bound `N` is recorded and compared against
-  the measured maximum per-step cell displacement; measured ≤ derived must hold in
-  every step of every benchmark. A local redistribute configured with the derived bound
-  passes the ownership check above. The measured side is the per-packet excursion
-  measurement of the [MCNX-GPU-05] excursion-bound clause (its per-step maximum),
-  taken once and shared by the abort and the audit.
+- **Bounded-motion audit (exact).** The excursion bound `e_d ≤ G_d` is enforced in
+  every run by the always-on check of the [MCNX-GPU-05] excursion-bound clause (a
+  violation aborts). The recorded bounded-motion audit — the derived bound and the
+  measured per-step maximum excursion archived as golden data, measured ≤ derived in
+  every step — is required in `ownership-multibox` only
+  ([verification-suite-design](./verification-suite-design.md)). A derived
+  local-redistribute bound `N` ([MCNX-GPU-06]) is required only of an implementation
+  that uses local redistribution; there, a local redistribute configured with the
+  derived `N` passes the ownership check above. The measured side is the per-packet
+  excursion measurement of the [MCNX-GPU-05] excursion-bound clause (its per-step
+  maximum), taken once and shared by the abort and the audit.
 - **Excursion-bound gate (exact criterion).** A deliberately-aborting run cannot be a
   harness test, so the [MCNX-GPU-05] excursion-bound clause is checked by a non-harness
   script gate: a pinned run with ≥ 2 boxes and packets crossing the interior box face,
@@ -422,10 +435,21 @@ and compile-time components are equally admissible.
   step carries packets more than `G_d` cells past their starting box) exits nonzero
   with the MCNuX error message naming the bound; the valid twin completes its steps
   with exit status 0. At least one such pair is required; a pair per mover is
-  admissible. Exact companion criterion: every existing benchmark and gate keeps its
+  admissible. The pairs are named `excursion_bound_{push,driver,remainder}_{abort,ok}`,
+  one per mover, and belong to the non-harness script gates (currently
+  `agent_scripts/gate_paramcheck.sh`, with parameter files under `agent_scripts/gates/`).
+  Exact companion criterion: every existing benchmark and gate keeps its
   outcome and its golden data unchanged, including the single-box benchmarks whose
   packets travel more than `g_d` cells per step inside their box or out through the
   domain boundary.
+- **Periodic-refusal gate (exact criterion).** The interim rule of [MCNX-GPU-05] for
+  periodic domains is checked by the pair `periodic_transport_{abort,ok}` of the
+  non-harness script gates (currently `agent_scripts/gate_paramcheck.sh`, with parameter
+  files under `agent_scripts/gates/`): two parfiles with transport active that differ in
+  exactly one parameter line. The periodic twin exits nonzero at `CCTK_PARAMCHECK`,
+  before any evolution, with the MCNuX error message naming the parameter; the
+  non-periodic twin completes its steps with exit status 0. The gate is interim like the
+  rule it checks and is withdrawn with it.
 - **Id-contract test (exact).** Over a pinned multi-step run with creation and removal,
   all live ids are pairwise distinct, no removed id reappears, ids are immutable, and
   bit 63 is clear on every `idcpu`.
