@@ -1,0 +1,165 @@
+# trp-relabel-fixedseed — deterministic fixed-seed pin of the relabeled
+# trapped-regime scheme at alpha < 1, with emission and interactions both on
+# (specs/trapped-regime-treatment.md [MCNX-TRP-01], [MCNX-TRP-02],
+# [MCNX-TRP-04]).
+#
+# What it pins. The relabeling map eta' = alpha eta,
+# kappa_a' = alpha kappa_a, kappa_s' = kappa_s + (1 - alpha) kappa_a enters
+# the code at two places, and this run exercises both at alpha < 1 with alpha
+# coming from the selection rule alpha = min(1, xi/(kappa_a Dt_c)) at the
+# runtime sites:
+#   * the emission count law (mcnux_emission.cxx: eta' enters packet_count),
+#   * the event sampling shared by the episode driver and the creation-step
+#     remainder pass (mcnux_advance.hxx: kappa_a'/kappa_s' enter the two
+#     interaction-time draws).
+# The other trapped-regime tests do not cover this: the trp-alpha-limit pair
+# runs at alpha = 1, where the map is the identity, and trp-alpha-select
+# carries no packet or event-log goldens.
+#
+# This is a regression pin. Its goldens are this run's own capture, so it
+# shows that the relabeled scheme has not changed, not that it is physically
+# right. It is NOT the 4-sigma equilibration-box check of
+# specs/trapped-regime-treatment.md:377-381 and does not satisfy it.
+#
+# The alpha arithmetic (Dt_c = dx = 0.25 in code units, nu_e only):
+#
+#     kappa_a Dt_c    1.477     (kappa_a0[0] = 4.0e-5 cm^-1)
+#     xi              0.75
+#     alpha           0.5079    (= xi/(kappa_a Dt_c))
+#     kappa_a' Dt_c   0.75      (= xi)
+#     kappa_s' dt     1.29      (dt = 0.125; below the limit of 3)
+#
+# The setup is trp-alpha-limit-explicit.par (see its header for the
+# background, the event chain per iteration and the tuning of the opacities)
+# with only the trapped-regime block and the output list changed. That makes
+# the trp-alpha-limit pair the alpha = 1 run of this same problem, and the
+# goldens here differ from it.
+#
+# Measured at golden capture, per iteration (alpha = 1 values of the limit
+# pair in brackets):
+#
+#     iteration            1       2       3       4       total
+#     packets created      0 [3]   1 [1]   0 [1]   3 [3]   4 [8]
+#     scatterings          0       0       1       2       3 [7]
+#     absorptions          0       0       0       1       1 [6]
+#     escapes              0       0       0       0       0 [0]
+#     event-log rows       0 [4]   2 [6]   2 [6]   7 [14]  (budget 128)
+#
+# Iteration 0 has no events. Ids 1..4 are issued, against the 8 rows of the
+# diagnostic table. Halving eta halves the expected packet count, which is
+# why 4 packets appear where the alpha = 1 run has 8.
+#
+# Both substitutions were shown, once, at capture time, to be seen by this
+# test: with the count-law substitution switched off, and separately with the
+# sampling substitution switched off, the test fails. See the build record of
+# the increment for the files that differed. Neither defect was left in the
+# tree.
+#
+# Golden data, one file set per iteration (harness defaults
+# ABSTOL = RELTOL = 1e-12):
+#   * MCNuX::mcnux_packet_diag — the per-packet table (rows keyed id - 1,
+#     SIZE = 8); an absorbed packet's row reverts to all-zero.
+#   * MCNuX::mcnux_ledger_diag — the five-channel closure verdict table.
+#     MCNuX_LedgerClosure aborts the run on any channel that fails to close
+#     at the built-in ledger_rtol = 1e-13; lg_pass = 1 on every row. The
+#     momentum channels are of order 1e-59 in code units, below the harness
+#     tolerance, so for them the in-run abort and lg_pass are the effective
+#     checks; the L channel is of order one.
+#   * MCNuX::mcnux_event_log — one row per sampling episode. MCNuX_EventLog
+#     aborts on any draw-map, elasticity or weight/species violation.
+#   * MCNuX::mcnux_trp_alpha_diag — the per-cell check of the rule:
+#     row 0 maximum kappa_a' Dt_c = 0.75, row 1 cells violating the bound = 0,
+#     row 2 cells with a wrong alpha = 0, row 3 minimum alpha = 0.5079.
+#     MCNuX_TrpAlphaDiag does not abort, so these rows are its only verdict.
+#
+# ODESolvers must be active: ADMBaseX and HydroBaseX initial data are both
+# scheduled IN ODESolvers_Initial, and the driver reads metric and fluid.
+
+ActiveThorns = "
+    CarpetX
+    IOUtil
+    ODESolvers
+    ADMBaseX
+    HydroBaseX
+    MCNuX
+    TestMCNuX
+"
+
+# Mandatory for any MCNuX run: CarpetX's own CCTK_PARAMCHECK routine rejects
+# every other presync mode.
+Cactus::presync_mode = "mixed-error"
+
+# Both runtime drivers on, under the ledger-closure and id-contract audits;
+# synthetic fixtures off (see header).
+MCNuX::enable_emission = yes
+MCNuX::enable_interactions = yes
+MCNuX::test_emission = yes
+MCNuX::test_ledger_closure = yes
+MCNuX::test_id_contract = yes
+MCNuX::test_event_log = yes
+MCNuX::test_synthetic_packets = no
+MCNuX::test_synthetic_deposit = no
+MCNuX::test_fluid_gather = no
+MCNuX::run_selftests = no
+
+# THE SUBJECT OF THIS BENCHMARK: the [MCNX-TRP-02] relabeling with alpha taken
+# from the [MCNX-TRP-04] selection rule (no trp_alpha_fixed line: its default
+# of -1 selects the rule). xi is not the default, so that a run ignoring it
+# fails. The per-cell check of the rule is on and its rows are golden data.
+MCNuX::trapped_scheme = "relabeled"
+MCNuX::trp_xi = 0.75
+MCNuX::test_trp_alpha_diag = yes
+
+# The pinned primary seed (the rng_seed default, restated) and the default
+# target packet energy, restated for determinism-audit clarity.
+MCNuX::rng_seed = 1296518744
+MCNuX::E_p = 10.0
+
+# Analytic coefficient source (the harness has no weaklib tables), nu_e in all
+# three channels, other species inert (see the tuning note in the header).
+MCNuX::opacity_source = "analytic"
+MCNuX::kappa_a0[0] = 4.0e-5
+MCNuX::kappa_s0[0] = 5.0e-5
+MCNuX::eta_scale[0] = 1.0e-49
+MCNuX::eta_scale[1] = 0.0
+MCNuX::eta_scale[2] = 0.0
+
+# Flat background: the ADMBaseX defaults, restated.
+ADMBaseX::initial_data = "Cartesian Minkowski"
+ADMBaseX::initial_lapse = "one"
+ADMBaseX::initial_shift = "zero"
+
+# Uniform fluid everywhere (T0 > 0: the analytic Kirchhoff form divides
+# by T).
+HydroBaseX::initial_hydro = "equilibration box"
+TestMCNuX::rho0 = 1.0e12
+TestMCNuX::T0 = 5.0
+TestMCNuX::Ye0 = 0.25
+
+# 8^3 cells over the CarpetX default domain [-1, 1]^3 (dx = 0.25; default
+# dtfac gives dt = 0.125).
+CarpetX::ncells_x = 8
+CarpetX::ncells_y = 8
+CarpetX::ncells_z = 8
+
+Cactus::cctk_itlast = 4
+
+IO::out_dir = $parfile
+IO::out_every = 1
+IO::parfile_write = no
+
+# Keep the column-label header but drop IOUtil's creation date, hostname, and
+# absolute parameter-file path (see unit-selftest.par).
+IO::out_fileinfo = "axis labels"
+
+CarpetX::out_metadata = no
+
+# The golden data: the per-packet diagnostic table, the five-channel
+# ledger-closure verdict table, the per-packet event log and the four-slot
+# check of the alpha-selection rule, one file each per iteration.
+CarpetX::out_tsv_vars = "
+    MCNuX::mcnux_packet_diag
+    MCNuX::mcnux_ledger_diag
+    MCNuX::mcnux_event_log
+    MCNuX::mcnux_trp_alpha_diag
+"
