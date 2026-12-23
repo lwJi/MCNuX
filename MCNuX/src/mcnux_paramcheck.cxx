@@ -15,8 +15,17 @@ namespace MCNuX {
 // below keeps that region unreachable: it aborts at CCTK_PARAMCHECK, before
 // any evolution can start.
 //
-// use_subcycling enters scope unqualified via DECLARE_CCTK_PARAMETERS from
-// the SHARES: Driver / USES BOOLEAN block of MCNuX/param.ccl.
+// Periodic domains ([MCNX-GPU-05]). The after-step ownership invariant expects
+// a packet that crosses a periodic face to be shifted to the opposite side.
+// That shift is not implemented: the escape test knows only the domain bounds
+// and runs before the redistribution, so it would count such a packet as an
+// escape and delete it. Until the shift exists, a run with a periodic
+// direction and active transport aborts here. This is an interim default and
+// not a rule of the spec.
+//
+// use_subcycling, periodic and periodic_x/y/z enter scope unqualified via
+// DECLARE_CCTK_PARAMETERS from the SHARES: Driver / USES BOOLEAN block of
+// MCNuX/param.ccl.
 
 extern "C" void MCNuX_ParamCheck(CCTK_ARGUMENTS) {
   DECLARE_CCTK_ARGUMENTS_MCNuX_ParamCheck;
@@ -31,6 +40,27 @@ extern "C" void MCNuX_ParamCheck(CCTK_ARGUMENTS) {
         "under subcycling is unspecified (see the open question of "
         "specs/carpetx-thorn-integration.md [MCNX-CTX-06]). Set "
         "CarpetX::use_subcycling = no, or deactivate the MCNuX thorn.");
+
+  // Periodic-domain guard ([MCNX-GPU-05]). A direction is periodic only when
+  // the master switch and its own switch are both set; the per-direction
+  // switches default to yes, so they must never be tested alone. The three
+  // transport switches cover every routine that creates or moves packets (the
+  // beam and scatterbox benchmarks require enable_interactions, below); a
+  // periodic run without transport keeps running.
+  if (periodic && (periodic_x || periodic_y || periodic_z) &&
+      (enable_emission || enable_interactions || test_synthetic_packets))
+    CCTK_VERROR(
+        "MCNuX transport requires a non-periodic domain, but this run sets "
+        "CarpetX::periodic = yes (periodic_x = %s, periodic_y = %s, "
+        "periodic_z = %s). A packet crossing a periodic face would be "
+        "tallied and removed as an escape instead of being wrapped to the "
+        "opposite face: the periodic shift of the after-step ownership "
+        "invariant (specs/particle-container-and-gpu.md [MCNX-GPU-05]) is "
+        "not implemented. Set CarpetX::periodic = no (or every "
+        "CarpetX::periodic_<d> = no), or turn off MCNuX::enable_emission, "
+        "MCNuX::enable_interactions and MCNuX::test_synthetic_packets.",
+        periodic_x ? "yes" : "no", periodic_y ? "yes" : "no",
+        periodic_z ? "yes" : "no");
 
   // The alpha check ([MCNX-TRP-04]) tests the selection rule, which only the
   // relabeled scheme without a fixed alpha uses; a fixed alpha may exceed the

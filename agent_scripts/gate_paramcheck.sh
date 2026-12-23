@@ -5,6 +5,8 @@
 #     (exact)"): CarpetX::use_subcycling = yes;
 #   - the packet-id collision ([MCNX-GPU-04]) of the synthetic packet seeder
 #     with the emission loop;
+#   - [MCNX-GPU-05]: a periodic domain (CarpetX::periodic = yes) with
+#     transport active, since packets are not wrapped at periodic faces;
 # and the table load of MCNuX_LoadTables:
 #   - [MCNX-GPU-08], [MCNX-OPA-08]: a missing or structurally malformed
 #     weaklib table, and exactly one load per table in a valid run;
@@ -488,6 +490,12 @@ gate_case 'CarpetX::use_subcycling' \
 gate_case 'MCNuX::enable_emission' \
   seeder_collision_abort 'MCNuX::enable_emission = yes is incompatible with MCNuX::test_synthetic_packets = yes' \
   seeder_collision_ok 'MCNuX transport step 2:' 'MCNuX seeded 8 synthetic packets'
+
+# [MCNX-GPU-05] periodic domain with transport active. As a regular
+# expression the key does not match the CarpetX::periodic_<d> parameters.
+gate_case 'CarpetX::periodic' \
+  periodic_transport_abort 'MCNuX transport requires a non-periodic domain, but this run sets CarpetX::periodic = yes' \
+  periodic_transport_ok 'MCNuX transport step 2:' 'MCNuX seeded 8 synthetic packets'
 
 # [MCNX-INT-02] episode cap, once per pass that runs the sampling-episode
 # loop. The key is a regular expression in check_twins, hence the escapes. The

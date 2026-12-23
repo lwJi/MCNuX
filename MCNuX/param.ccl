@@ -508,7 +508,17 @@ CCTK_INT rng_seed "Base RNG seed S of the pure counter-based draw function u(S, 
 # run configured with CarpetX::use_subcycling = yes. The CarpetX driver thorn
 # IMPLEMENTS: Driver, so the sharing block targets the capability name Driver
 # (the live idiom of CarpetX/ODESolvers/param.ccl).
+#
+# The same block reads the driver's periodicity switches: a direction is
+# periodic when CarpetX::periodic and its CarpetX::periodic_<d> are both yes,
+# and MCNuX_ParamCheck aborts a run that combines a periodic direction with
+# active transport, because the periodic shift of
+# specs/particle-container-and-gpu.md [MCNX-GPU-05] is not implemented.
 
 SHARES: Driver
 
 USES BOOLEAN use_subcycling
+USES BOOLEAN periodic
+USES BOOLEAN periodic_x
+USES BOOLEAN periodic_y
+USES BOOLEAN periodic_z

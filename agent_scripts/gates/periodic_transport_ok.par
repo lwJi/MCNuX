@@ -1,0 +1,60 @@
+# Non-harness gate parfile: valid control twin of periodic_transport_abort.par.
+#
+# This run is expected to pass CCTK_PARAMCHECK and take two transport steps.
+# It is driven by agent_scripts/gate_paramcheck.sh.
+#
+# This file and periodic_transport_abort.par must stay identical except for
+# the single CarpetX::periodic line at the bottom.
+
+# ODESolvers and TestMCNuX supply the initial data (metric, fluid) that the
+# valid twin reads.
+ActiveThorns = "
+    CarpetX
+    IOUtil
+    ODESolvers
+    ADMBaseX
+    HydroBaseX
+    MCNuX
+    TestMCNuX
+"
+
+Cactus::presync_mode = "mixed-error"
+
+# Two steps, so the valid twin demonstrably evolves.
+Cactus::cctk_itlast = 2
+
+# The synthetic packets make transport active. The guard does not depend on
+# the coefficient source; the analytic one needs no tables.
+MCNuX::test_synthetic_packets = yes
+MCNuX::enable_interactions = no
+MCNuX::trapped_scheme = "explicit"
+MCNuX::opacity_source = "analytic"
+
+# Analytic coefficients as in MCNuX/test/emit-smoke.par; emission is off.
+MCNuX::kappa_a0[0] = 1.0
+MCNuX::eta_scale[0] = 5.5e-54
+MCNuX::eta_scale[1] = 0.0
+MCNuX::eta_scale[2] = 0.0
+
+# Flat background and a uniform at-rest fluid.
+ADMBaseX::initial_data = "Cartesian Minkowski"
+ADMBaseX::initial_lapse = "one"
+ADMBaseX::initial_shift = "zero"
+HydroBaseX::initial_hydro = "equilibration box"
+TestMCNuX::rho0 = 1.0e12
+TestMCNuX::T0 = 5.0
+TestMCNuX::Ye0 = 0.25
+
+CarpetX::ncells_x = 8
+CarpetX::ncells_y = 8
+CarpetX::ncells_z = 8
+
+# The log is the only observable: no file output.
+IO::parfile_write = no
+CarpetX::out_metadata = no
+CarpetX::out_performance = no
+MCNuX::enable_emission = no
+
+# The switch under test. CarpetX::periodic_x/y/z keep their default (yes), so
+# the master switch alone makes all three directions periodic.
+CarpetX::periodic = no
