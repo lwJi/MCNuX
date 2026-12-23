@@ -26,6 +26,14 @@
 # kappa_a' Dt_c <= xi in every cell ([MCNX-TRP-04]), and with alpha fixed to 1 it
 # must reproduce the explicit run exactly ([MCNX-TRP-05]).
 #
+# One guard fires during evolution instead of at CCTK_PARAMCHECK: the per-step
+# episode cap of the sampling-episode loop ([MCNX-INT-02]). A packet that
+# reaches max_episodes_per_step with time left in its step must abort the run
+# with an error naming the cap and the pass that advanced the packet (the
+# episode driver, or the creation-step remainder of the emission loop); again
+# the identical file with one parameter changed must run. These cases need no
+# tables.
+#
 # The table-load, table-interaction, table-emission and table-relabeling cases
 # need the production tables under $HOME/Datas/wl_tables (agent_scripts/sandbox/setup.sh), except for
 # the missing-file abort; without them (CI) the rest is reported as skipped.
@@ -117,6 +125,24 @@ check_abort() { # <name> <expected message>
   echo "✓ $name: aborted at paramcheck with MCNuX's error (status $status)"
 }
 
+# The same for a guard that fires during evolution: the run must abort with the
+# expected MCNuX error, whether or not a transport step was logged first.
+check_runtime_abort() { # <name> <expected message>
+  local name="$1" message="$2" log="$outdir/$1.log" status
+  run_case "$name"
+  status=$?
+  if [ "$status" -eq 0 ]; then
+    echo "✗ $name: run completed (expected an abort during evolution)"
+    return 1
+  fi
+  if ! grep -qF 'in thorn MCNuX' "$log" || ! grep -qF -- "$message" "$log"; then
+    echo "✗ $name: aborted (status $status) but without the expected MCNuX error"
+    grep -m 6 -A 3 '^ERROR from host' "$log"
+    return 1
+  fi
+  echo "✓ $name: aborted during evolution with MCNuX's error (status $status)"
+}
+
 # The valid twin must run to completion with the guard scheduled, and its log
 # must show the code path that the guard protects.
 check_run() { # <name> [<run evidence>...]
@@ -167,6 +193,18 @@ abort_case() { # <key> <abort name> <expected message> <ok name>
 gate_case() { # <key> <abort name> <expected message> <ok name> [<evidence>...]
   local ok="$4"
   abort_case "$1" "$2" "$3" "$4" || return
+  shift 4
+  check_run "$ok" "$@" || rc=1
+}
+
+# A pair whose abort fires during evolution.
+runtime_gate_case() { # <key> <abort name> <expected message> <ok name> [<evidence>...]
+  local ok="$4"
+  if ! check_twins "$1" "$2" "$4"; then
+    rc=1
+    return
+  fi
+  check_runtime_abort "$2" "$3" || rc=1
   shift 4
   check_run "$ok" "$@" || rc=1
 }
@@ -443,6 +481,24 @@ gate_case 'MCNuX::enable_emission' \
   seeder_collision_abort 'MCNuX::enable_emission = yes is incompatible with MCNuX::test_synthetic_packets = yes' \
   seeder_collision_ok 'MCNuX transport step 2:' 'MCNuX seeded 8 synthetic packets'
 
+# [MCNX-INT-02] episode cap, once per pass that runs the sampling-episode
+# loop. The key is a regular expression in check_twins, hence the escapes. The
+# cap's value is not repeated here: the message names the constant.
+runtime_gate_case 'MCNuX::kappa_s0\[0\]' \
+  episode_cap_driver_abort 'MCNuX episode driver: 8 packets reached the per-step episode cap max_episodes_per_step = ' \
+  episode_cap_driver_ok 'MCNuX transport step 1:' 'MCNuX episode driver:'
+runtime_gate_case 'MCNuX::kappa_s0\[0\]' \
+  episode_cap_remainder_abort 'packets reached the per-step episode cap max_episodes_per_step = ' \
+  episode_cap_remainder_ok 'MCNuX transport step 1:' \
+  'MCNuX episode creation-step remainder:' 'MCNuX emission step 0: created'
+# The label of the pass is part of the remainder case's error (the number of
+# capped packets before it is not pinned).
+if ! grep -q 'MCNuX episode creation-step remainder: [0-9]* packets reached the per-step episode cap max_episodes_per_step = ' \
+     "$outdir/episode_cap_remainder_abort.log" 2> /dev/null; then
+  echo "✗ episode_cap_remainder_abort: the cap error does not come from the creation-step remainder"
+  rc=1
+fi
+
 # [MCNX-GPU-08] table load. The EOS table is loaded first, so its missing-file
 # abort needs no tables. The malformed cases pass a real table of the wrong
 # kind: valid HDF5, wrong structure.
@@ -600,7 +656,7 @@ else
 fi
 
 if [ "$rc" -eq 0 ]; then
-  echo "✓ gate paramcheck (MCNX-CTX-06, MCNX-GPU-10, fixture collision, MCNX-GPU-08, MCNX-GPU-09, MCNX-GPU-11, MCNX-OPA-04, MCNX-PKT-03, MCNX-TRP-04, MCNX-TRP-05$skipped)"
+  echo "✓ gate paramcheck (MCNX-CTX-06, MCNX-INT-02, MCNX-GPU-10, fixture collision, MCNX-GPU-08, MCNX-GPU-09, MCNX-GPU-11, MCNX-OPA-04, MCNX-PKT-03, MCNX-TRP-04, MCNX-TRP-05$skipped)"
 else
   echo "✗ gate paramcheck failed — logs: $outdir/<parfile name>.log" >&2
 fi

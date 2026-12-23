@@ -51,10 +51,16 @@
 
 namespace MCNuX {
 
-// Defensive per-packet episode cap. Unreachable safety net: exact landings on
-// a cell face are routine, but the entry adjustment of the episode loop gives
-// them a strictly positive exit time, so dt_rem decreases in every episode.
-// The cap turns any stall into a plain break instead of a device-side hang.
+// Per-packet episode cap: the bound of the device-side episode loop, so that
+// no kernel can run without end. It is REACHABLE: every scattering event ends
+// one episode ([MCNX-INT-02]), so a packet needs about kappa_s[code] * dt
+// episodes per step, and a large enough scattering opacity exceeds any fixed
+// cap (a stall of the cell-exit tracking would too, though the entry
+// adjustment of the episode loop gives exact face landings a strictly positive
+// exit time). [MCNX-INT-02] knows no "cap" ending — an episode ends by event,
+// cell exit or step end — so a packet that reaches the cap with time left in
+// its step is a FATAL error, never a silently shortened path: the kernel
+// counts it (audit slot 15) and fold_episode_audit aborts the run.
 inline constexpr int max_episodes_per_step = 10000;
 
 // Slots of the episode-audit device buffer: 0..4 net dPt, dPx, dPy, dPz, dL;
@@ -62,15 +68,17 @@ inline constexpr int max_episodes_per_step = 10000;
 // events; 11 episodes; 12 max episodes of any one packet; 13 absorption
 // events; 14 table evaluations with a non-finite coefficient (must stay zero:
 // a NaN opacity never wins the event competition, so it would silently make
-// the medium transparent).
-inline constexpr int episode_audit_num_slots = 15;
+// the medium transparent); 15 packets that reached max_episodes_per_step
+// with time left in the step (must stay zero: the rest of their motion was
+// not transported).
+inline constexpr int episode_audit_num_slots = 16;
 
 // Host-side fold of one pass's episode-audit buffer (defined in
 // mcnux_interactions.cxx, the accumulators' owner): ACCUMULATES into
 // interaction_step_audit() — which only MCNuX_EpisodeDriver resets — and into
 // the run-cumulative absorption count, and prints the pass's event-count log
-// line under the caller's label. Aborts if slot 14 is nonzero. Call after the
-// kernels are synchronized.
+// line under the caller's label. Aborts if slot 14 or slot 15 is nonzero.
+// Call after the kernels are synchronized.
 void fold_episode_audit(const amrex::Gpu::DeviceVector<double> &audit_dev,
                         const char *who);
 
@@ -458,6 +466,14 @@ struct EpisodeAdvance {
     }
 
     amrex::Gpu::Atomic::Max(&audit_ptr[12], double(it + 1));
+
+    // Episode cap reached with time left in the step: the loop ended on its
+    // bound, not on a [MCNX-INT-02] ending (every break above leaves
+    // it < max_episodes_per_step). Counted here, fatal in fold_episode_audit.
+    // Slot 12 cannot serve: it records it + 1, so a packet that legitimately
+    // ends on its last allowed episode reads the same there.
+    if (it == max_episodes_per_step && dt_rem > 0.0)
+      amrex::Gpu::Atomic::AddNoRet(&audit_ptr[15], 1.0);
 
     // Fold this packet's per-step scattering statistics into the gated
     // step buffer (Sum k, Sum k^2, packets sampled): the [MCNX-INT-02]

@@ -135,6 +135,16 @@ void fold_episode_audit(const amrex::Gpu::DeviceVector<double> &audit_dev,
     CCTK_VERROR("MCNuX episode %s: %ld table evaluations returned a "
                 "coefficient that is not finite ([MCNX-INT-05])",
                 who, long(a[14]));
+
+  // [MCNX-INT-02]: an episode ends by event, cell exit or step end, never by
+  // the loop bound. A capped packet has not been transported to the end of
+  // its step.
+  if (a[15] != 0.0)
+    CCTK_VERROR("MCNuX episode %s: %ld packets reached the per-step episode "
+                "cap max_episodes_per_step = %d with time left in the step "
+                "([MCNX-INT-02]); the scattering opacity is too large for "
+                "the transport step",
+                who, long(a[15]), max_episodes_per_step);
 }
 
 extern "C" void MCNuX_EpisodeDriver(CCTK_ARGUMENTS) {
