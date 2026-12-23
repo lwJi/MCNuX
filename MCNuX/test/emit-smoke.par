@@ -19,10 +19,11 @@
 #
 # The analytic-mode energy grid is the pinned fixture grid of
 # mcnux_emission.cxx: nodes {5, 15, 25} MeV -> 2 bins, centers 10 and
-# 20 MeV. The creation-step remainder is the packets' only motion: no
-# full-step push is scheduled (MCNuX_GeodesicPush needs
-# test_synthetic_packets, which is forbidden with enable_emission), so they
-# keep their end-of-creation-step state across the remaining iterations.
+# 20 MeV. The creation-step remainder is only a packet's first motion: in
+# every later step MCNuX_GeodesicPush (scheduled in emission-only runs)
+# free-streams it by the full dt, so the packets created in step 1 move by
+# dt * p_i/|p| in step 2 with unchanged momentum, and one that leaves
+# [-1, 1)^3 is removed (its row becomes all-zero).
 #
 # ODESolvers must be active: ADMBaseX and HydroBaseX initial data are both
 # scheduled IN ODESolvers_Initial, and the emission loop reads metric and

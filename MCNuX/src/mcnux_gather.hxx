@@ -23,14 +23,20 @@
 #include <carpetx.hxx>
 
 #include "mcnux_deposit.hxx"  // SourceGroups, SourceViews
+#include "mcnux_excursion.hxx" // ExcursionBound, fold_excursion_guard
 #include "mcnux_fluid.hxx"    // CellFluidGather
 #include "mcnux_geodesic.hxx" // VertexMetricGather
 #include "mcnux_particles.hxx"
 
+#include <AMReX_Box.H>
+#include <AMReX_Gpu.H>
 #include <AMReX_ParIter.H>
 
 #include <cctk.h>
 
+#include <algorithm>
+#include <array>
+#include <limits>
 #include <vector>
 
 namespace MCNuX {
@@ -176,8 +182,9 @@ inline CellFluidGather make_fluid_gather(const CarpetX::level_t level,
 // The constructor zeroes the ghosts, so that they hold this walk's deposits
 // only; otherwise a second depositor in the same step would add the first
 // one's again. Only ghost copies are ever assigned, never an owning cell, so
-// zero-then-add holds. Limits: the fold is within one level, and a packet must
-// not move beyond the ghost width in one step.
+// zero-then-add holds. The fold is within one level. A packet never deposits
+// beyond the ghost width of its box: ExcursionGuard below stops it before the
+// access and aborts the run ([MCNX-GPU-05] excursion bound).
 class SourceWriteScopes {
 public:
   SourceWriteScopes(const SourceGroups &groups, const char *const what) {
@@ -239,6 +246,81 @@ private:
     CarpetX::write_t rad_force, lepton_source;
   };
   std::vector<std::vector<Pair> > patches_;
+};
+
+// ---------------------------------------------------------------------------
+// Excursion guard  ([MCNX-GPU-05] excursion bound, mcnux_excursion.hxx)
+// ---------------------------------------------------------------------------
+
+// One mover's runtime side of the per-step packet motion bound: it builds the
+// bound of each starting box, owns the step record the mover's kernels count
+// violations into, and aborts the run from fold(). Every mover holds one per
+// step — MCNuX_GeodesicPush, MCNuX_EpisodeDriver, and the remainder pass of
+// MCNuX_Emission — and passes bound() and counts() to its advance functor
+// (mcnux_advance.hxx). Always on; there is no parameter that disables it.
+//
+// The ghost width g_d is the smallest one ALLOCATED, as the driver reports it
+// (CarpetX::nghostzones; never the ghost_size parameters), among the groups
+// any mover gathers from or deposits into: the ADMBaseX metric, lapse and
+// shift, the four HydroBaseX groups of the fluid gather, and the two MCNuX
+// source-term groups. The same minimum serves every mover, also the push,
+// which touches the metric only. The allowance is G_d = g_d - m_d with
+// m_d = 0: the movers check every position they index at (the stage
+// positions of the unpinned RK4 segment included, CheckedVertexGather), so no
+// access reaches beyond the containing cell of a checked position.
+class ExcursionGuard {
+public:
+  explicit ExcursionGuard(const char *const who)
+      : who_(who), metric_(metric_groups()), hydro_(hydro_groups()),
+        source_(source_groups()), counts_(excursion_num_slots, amrex::Long(0)) {
+    G_.fill(std::numeric_limits<int>::max());
+  }
+
+  // The bound of the starting box `valid` (its valid cells, never a tile or a
+  // grown box) on `level`.
+  ExcursionBound bound(const CarpetX::level_t level, const amrex::Box &valid) {
+    std::array<int, 3> g;
+    g.fill(std::numeric_limits<int>::max());
+    for (const int gi :
+         {metric_.metric, metric_.lapse, metric_.shift, hydro_.rho, hydro_.vel,
+          hydro_.temperature, hydro_.ye, source_.rad_force,
+          source_.lepton_source}) {
+      const std::array<int, 3> ng =
+          CarpetX::nghostzones(CarpetX::group_t{level, CarpetX::gi_t{gi}});
+      for (int d = 0; d < 3; ++d)
+        g[d] = std::min(g[d], ng[d]);
+    }
+    ExcursionBound b{};
+    for (int d = 0; d < 3; ++d) {
+      b.lo[d] = valid.smallEnd(d);
+      b.hi[d] = valid.bigEnd(d);
+      b.G[d] = excursion_allowance(g[d], 0);
+      G_[d] = std::min(G_[d], b.G[d]);
+    }
+    return b;
+  }
+
+  // The step record the kernels count into (excursion_num_slots slots).
+  amrex::Long *counts() { return counts_.data(); }
+
+  // Abort the run if any packet of this mover violated the bound in this
+  // step. Call right after the mover's last kernel and before the ghost
+  // fold, Redistribute() and every other fold, so that nothing consumes the
+  // step's packets or source terms first.
+  void fold() {
+    amrex::Gpu::streamSynchronize();
+    fold_excursion_guard(counts_, G_.data(), who_);
+  }
+
+private:
+  const char *who_;
+  MetricGroups metric_;
+  HydroGroups hydro_;
+  SourceGroups source_;
+  amrex::Gpu::DeviceVector<amrex::Long> counts_;
+  // The smallest allowance among the bounds built so far (the ghost widths
+  // are per group, so every box reports the same one).
+  std::array<int, 3> G_;
 };
 
 // ---------------------------------------------------------------------------

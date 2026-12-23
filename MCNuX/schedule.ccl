@@ -10,7 +10,7 @@ SCHEDULE MCNuX_ParamCheck AT CCTK_PARAMCHECK
 {
   LANG: C
   OPTIONS: global
-} "Abort when CarpetX subcycling is enabled (MCNuX transport is single-rate)"
+} "Abort on parameter combinations MCNuX does not support (subcycling, periodic transport, refined emission or deposition, fixture conflicts)"
 
 # Once-per-run load and device upload of the baseline weaklib tables
 # (specs/particle-container-and-gpu.md [MCNX-GPU-08], [MCNX-GPU-09]), only in runs that
@@ -129,19 +129,16 @@ SCHEDULE MCNuX_ZeroSourceTerms IN MCNuX_TransportStep
   WRITES: MCNuX::lepton_source(everywhere)
 } "Set the MCNuX source-term variables to zero"
 
-# Geodesic push of specs/geodesic-propagation.md over the synthetic packet
-# fixture (verification scaffolding, parameter-gated; the production packet
-# population arrives with the emission task). The seed routine runs once AT
-# initial, after ODESolvers_Initial has produced the ADMBaseX initial data it
-# reads for the p_t column of the diagnostic table; the push runs inside the
-# transport group between the zero point and the contributors, once per
-# coarsest-level Delta t ([MCNX-CTX-05]). Level mode per [MCNX-CTX-03]: the
-# driver invokes the routine exactly once per traversal and it walks all
-# patches, levels, and particle tiles itself (global mode for the seed, which
-# also touches no per-level data beyond the metric reads). The READS: on the
-# ADMBaseX groups and the READS:/WRITES: on the diagnostic table are the
-# complete grid-variable footprint ([MCNX-CTX-04]); the packet container
-# itself is not a grid variable.
+# Synthetic packet fixture (verification scaffolding, parameter-gated) for the
+# geodesic push of specs/geodesic-propagation.md. The seed routine runs once
+# AT initial, after ODESolvers_Initial has produced the ADMBaseX initial data
+# it reads for the p_t column of the diagnostic table. Global mode per
+# [MCNX-CTX-03]: it runs exactly once and walks all patches, levels, and
+# particle tiles itself. The READS: on the ADMBaseX groups and the WRITES: on
+# the diagnostic table are the complete grid-variable footprint
+# ([MCNX-CTX-04]); the packet container itself is not a grid variable. The
+# push itself is scheduled further down, for this fixture and for emission-only
+# runs alike.
 
 if (test_synthetic_packets)
 {
@@ -196,10 +193,33 @@ if (test_stats_scatterbox)
   } "Seed the deterministic scatterbox packet lattice fixture"
 }
 
+# Geodesic push of specs/geodesic-propagation.md [MCNX-GEO-01]: every packet
+# that exists at the start of the step is advanced by the full transport dt,
+# and tallied and removed if it leaves the domain ([MCNX-GPU-05]). It runs
+# inside the transport group between the zero point and the contributors,
+# once per coarsest-level Delta t ([MCNX-CTX-05]). Level mode per
+# [MCNX-CTX-03]: the driver invokes the routine exactly once per traversal and
+# it walks all patches, levels, and particle tiles itself.
+#
 # The plain push runs only when the episode driver does not: the driver
 # occupies the same slot and subsumes the push (it advances every packet by
 # the full transport dt across its episode segments), so scheduling both
 # would double-push the same packets.
+#
+# Two variants, because the per-packet diagnostic table only has storage in
+# some runs (the MCNuX_EpisodeDriver precedent below). The first serves the
+# synthetic fixture and refills the table after the push, hence the
+# READS:/WRITES: pair on it. The second serves emission-only runs, where the
+# packets created in earlier steps must keep moving: it does not touch the
+# table (which may have no storage; with test_emission, MCNuX_EmissionDiag
+# refills it from the whole live population later in the step), so the three
+# ADMBaseX READS: are its complete grid-variable footprint ([MCNX-CTX-04]).
+# The two conditions are disjoint as written, without help from
+# MCNuX_ParamCheck (which forbids emission with the synthetic fixture):
+# schedule conditions are bound before PARAMCHECK runs, and a parameter file
+# that sets both must reach that abort rather than a doubly scheduled routine.
+# Packets created in this step are not seen by either variant: MCNuX_Emission
+# runs later and advances them over the remainder of the step itself.
 
 if (test_synthetic_packets && !enable_interactions)
 {
@@ -212,6 +232,18 @@ if (test_synthetic_packets && !enable_interactions)
     READS: ADMBaseX::shift(everywhere)
     READS: MCNuX::mcnux_packet_diag(everywhere)
     WRITES: MCNuX::mcnux_packet_diag(everywhere)
+  } "Push every packet along its null geodesic over one transport step"
+}
+
+if (enable_emission && !enable_interactions && !test_synthetic_packets)
+{
+  SCHEDULE MCNuX_GeodesicPush IN MCNuX_TransportStep AFTER MCNuX_ZeroSourceTerms BEFORE MCNuX_AddToSourceTerms
+  {
+    LANG: C
+    OPTIONS: level
+    READS: ADMBaseX::metric(everywhere)
+    READS: ADMBaseX::lapse(everywhere)
+    READS: ADMBaseX::shift(everywhere)
   } "Push every packet along its null geodesic over one transport step"
 }
 
@@ -400,6 +432,33 @@ if (test_escape_tallies)
   } "Mirror the run-cumulative per-species escape tallies into the diagnostic table"
 }
 
+# Per-packet event log and draw-map audit ([MCNX-VER-06], [MCNX-INT-06]; the
+# `interactions-fixedseed` benchmark). Same block shape as the escape table
+# above. The in-step leg runs AFTER MCNuX_AddToSourceTerms, i.e. after both
+# routines that run episodes (MCNuX_EpisodeDriver, and the creation-step
+# remainder pass inside MCNuX_Emission) have folded their rows. The record is
+# TU-local state in mcnux_eventlog.cxx, not a grid variable.
+
+if (test_event_log)
+{
+  STORAGE: mcnux_event_log
+
+  SCHEDULE MCNuX_EventLog AT initial
+  {
+    LANG: C
+    OPTIONS: global
+    WRITES: MCNuX::mcnux_event_log(everywhere)
+  } "Fill the per-packet event log (initial data: no episode has run)"
+
+  SCHEDULE MCNuX_EventLog IN MCNuX_TransportStep AFTER MCNuX_AddToSourceTerms
+  {
+    LANG: C
+    OPTIONS: global
+    READS: MCNuX::mcnux_event_log(everywhere)
+    WRITES: MCNuX::mcnux_event_log(everywhere)
+  } "Write and audit the per-packet event log of this transport step"
+}
+
 # Table-range clamp counters of specs/particle-container-and-gpu.md
 # [MCNX-GPU-11] (the `clamp-diag` benchmark). The fixture evaluates synthetic
 # tables at pinned states; it touches no grid variable, hence no READS:/WRITES:.
@@ -554,9 +613,10 @@ SCHEDULE GROUP MCNuX_AddToSourceTerms IN MCNuX_TransportStep AFTER MCNuX_ZeroSou
 # routine is invoked once per traversal and walks the patches, levels, and
 # grid boxes itself; like MCNuX_EpisodeDriver it declares its source-term
 # writes through a CarpetX::write scope rather than WRITES: clauses. Note
-# the ordering consequence recorded at the group
-# declaration above: MCNuX_GeodesicPush / MCNuX_EpisodeDriver run BEFORE this
-# group and never see the packets created in the same step, so the routine
+# the ordering consequence: MCNuX_GeodesicPush (emission-only runs) or
+# MCNuX_EpisodeDriver (with enable_interactions) runs BEFORE this group,
+# advances the packets of earlier steps by the full dt, and never sees the
+# packets created in the same step, so the routine
 # itself advances each new packet from its creation time to the end of the
 # step ([MCNX-PKT-03], [MCNX-INT-02]) — by sampling episodes with
 # enable_interactions, by the plain push otherwise — including those

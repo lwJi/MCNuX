@@ -55,7 +55,9 @@ BOOLEAN test_ledger_closure "Audit the per-step five-channel conservation-ledger
 # MCNuX::test_synthetic_packets = yes seeds a fixed, deterministic set of
 # packets at initial time (MCNuX_SeedSyntheticPackets; which set is chosen
 # by synthetic_packet_fixture below), schedules the geodesic push over them
-# in every transport step, and mirrors their state into the
+# in every transport step (unless enable_interactions hands that slot to the
+# episode driver; the push is also scheduled in emission-only runs, without
+# this fixture), and mirrors their state into the
 # MCNuX::mcnux_packet_diag table for golden output. Off by default — the
 # fixture is verification scaffolding, not physics — and STEERABLE=NEVER,
 # because the table's storage and the routines' scheduling are decided from
@@ -222,7 +224,8 @@ BOOLEAN enable_emission "Run the production emission/creation loop each transpor
 # Episode-driver gate of specs/neutrino-matter-interactions.md
 # [MCNX-INT-01/02/03/04/05/06]: MCNuX::enable_interactions = yes schedules
 # MCNuX_EpisodeDriver inside the transport step (the MCNuX_GeodesicPush slot;
-# the plain push is then NOT scheduled — the driver subsumes it), which runs
+# the plain push, otherwise scheduled with test_synthetic_packets or
+# enable_emission, is then NOT scheduled — the driver subsumes it), which runs
 # the per-packet sampling-episode loop: interaction-time draws against
 # cell-exit and step-remainder bounds, elastic scattering at fixed
 # fluid-frame energy through the pinned tetrad transform, absorption
@@ -328,6 +331,25 @@ BOOLEAN test_id_contract "Assert the [MCNX-GPU-04] packet id contract (uniquenes
 # storage and the routine's scheduling are decided from it at startup.
 
 BOOLEAN test_escape_tallies "Mirror the run-cumulative per-species escape tallies into the escape diagnostic table" STEERABLE=NEVER
+{
+} "no"
+
+# Per-packet event log and draw-map audit
+# (specs/verification-suite-design.md [MCNX-VER-06], the
+# `interactions-fixedseed` benchmark; specs/neutrino-matter-interactions.md
+# [MCNX-INT-06]). test_event_log = yes makes every sampling episode of the
+# episode driver and of the creation-step remainder pass append one row
+# (packet key, event counter, outcome, the uniforms held, packet weight and
+# species, state after the episode) to a per-step record, and schedules
+# MCNuX_EventLog once per transport step, which writes the record to
+# MCNuX::mcnux_event_log and aborts the run on any departure from the
+# [MCNX-INT-06] draw map, from the 1e-14 elasticity/null bound at a
+# scattering, or from per-packet weight/species immutability. Requires
+# enable_interactions. Off by default — verification scaffolding — and
+# STEERABLE=NEVER, because the table's storage and the routine's scheduling
+# are decided from it at startup.
+
+BOOLEAN test_event_log "Log every sampling episode per packet and audit the log against the interaction draw map" STEERABLE=NEVER
 {
 } "no"
 
@@ -486,7 +508,17 @@ CCTK_INT rng_seed "Base RNG seed S of the pure counter-based draw function u(S, 
 # run configured with CarpetX::use_subcycling = yes. The CarpetX driver thorn
 # IMPLEMENTS: Driver, so the sharing block targets the capability name Driver
 # (the live idiom of CarpetX/ODESolvers/param.ccl).
+#
+# The same block reads the driver's periodicity switches: a direction is
+# periodic when CarpetX::periodic and its CarpetX::periodic_<d> are both yes,
+# and MCNuX_ParamCheck aborts a run that combines a periodic direction with
+# active transport, because the periodic shift of
+# specs/particle-container-and-gpu.md [MCNX-GPU-05] is not implemented.
 
 SHARES: Driver
 
 USES BOOLEAN use_subcycling
+USES BOOLEAN periodic
+USES BOOLEAN periodic_x
+USES BOOLEAN periodic_y
+USES BOOLEAN periodic_z

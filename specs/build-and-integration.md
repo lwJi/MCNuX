@@ -168,7 +168,10 @@ outside both thorns; nothing under `specs/` participates in the build.
   the test configuration (it is in the ThornList) but a production configuration
   never activates `TestMCNuX`: no non-test parameter file lists it in ActiveThorns,
   and no MCNuX functionality may depend on its presence at run time (MCNuX must run
-  with `TestMCNuX` absent from the ThornList entirely). Production parameter files
+  with `TestMCNuX` absent from the ThornList entirely). Test parameter files are the
+  harness parfiles under `MCNuX/test/` and the parameter files of the non-harness
+  script gates (currently `agent_scripts/gates/`); every other parameter file is
+  non-test. Production parameter files
   supply real initial data through whatever spacetime/hydro thorns the user couples;
   MCNuX's contracts with them are exactly the interface requirements of
   [hydro-coupling-source-terms](./hydro-coupling-source-terms.md) [MCNX-HYD-04].
@@ -198,13 +201,16 @@ outside both thorns; nothing under `specs/` participates in the build.
   inspection criteria). The precision `static_assert`s of [MCNX-BLD-03] compile
   (and fail the build under a single-precision AMReX configuration).
 - **Harness run (exact / golden parity 1e-12).** The flesh harness, pointed at the
-  built test configuration, discovers exactly the benchmark set of
-  [verification-suite-design](./verification-suite-design.md) under `MCNuX/test/` and
-  passes every test at the 1e-12 defaults.
+  built test configuration, discovers at least the benchmark set of
+  [verification-suite-design](./verification-suite-design.md) ([MCNX-VER-06],
+  [MCNX-VER-07]) under `MCNuX/test/` — the set is a floor, not a closed list — and no
+  harness test anywhere else, and passes every discovered test at the 1e-12 defaults.
 - **Activation-split audit (exact).** A sweep of all committed parameter files:
-  `TestMCNuX` appears in ActiveThorns only within `MCNuX/test/*.par`; and a smoke
-  configuration whose ThornList omits both `MCNuX/TestMCNuX` and the test run still
-  configures, builds, and starts MCNuX (no hidden dependency on the test thorn).
+  `TestMCNuX` appears in ActiveThorns only within `MCNuX/test/*.par` and the parameter
+  files of the non-harness script gates (currently `agent_scripts/gates/*.par`); the
+  sweep matches ActiveThorns settings, not comments; and a smoke configuration whose
+  ThornList omits `MCNuX/TestMCNuX` still configures, builds and starts MCNuX (no
+  hidden dependency on the test thorn).
 - **Layout audit (exact).** The repository contains exactly the two thorns of
   [MCNX-BLD-01]; `TestMCNuX` has no `test/` directory; `specs/` contains exactly the
   13 corpus files plus `tools/validate_specs.sh` (the corpus's own validator

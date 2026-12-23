@@ -57,6 +57,7 @@
 #include "mcnux_deposit.hxx"
 #include "mcnux_emission.hxx" // packet_rng_key
 #include "mcnux_escape.hxx"
+#include "mcnux_eventlog.hxx"
 #include "mcnux_fluid.hxx"
 #include "mcnux_geodesic.hxx"
 #include "mcnux_interactions.hxx"
@@ -134,6 +135,16 @@ void fold_episode_audit(const amrex::Gpu::DeviceVector<double> &audit_dev,
     CCTK_VERROR("MCNuX episode %s: %ld table evaluations returned a "
                 "coefficient that is not finite ([MCNX-INT-05])",
                 who, long(a[14]));
+
+  // [MCNX-INT-02]: an episode ends by event, cell exit or step end, never by
+  // the loop bound. A capped packet has not been transported to the end of
+  // its step.
+  if (a[15] != 0.0)
+    CCTK_VERROR("MCNuX episode %s: %ld packets reached the per-step episode "
+                "cap max_episodes_per_step = %d with time left in the step "
+                "([MCNX-INT-02]); the scattering opacity is too large for "
+                "the transport step",
+                who, long(a[15]), max_episodes_per_step);
 }
 
 extern "C" void MCNuX_EpisodeDriver(CCTK_ARGUMENTS) {
@@ -192,10 +203,26 @@ extern "C" void MCNuX_EpisodeDriver(CCTK_ARGUMENTS) {
       test_stats_scatterbox ? scatterbox_num_slots : 0, 0.0);
   double *const sb_ptr = test_stats_scatterbox ? sb_dev.data() : nullptr;
 
+  // Step-scoped per-packet event log (mcnux_eventlog.hxx; the
+  // `interactions-fixedseed` benchmark). Same gating as sb_ptr: a null row
+  // pointer unless test_event_log. The per-step record is emptied here and
+  // only here; the creation-step remainder pass adds to it later in the step.
+  reset_event_log_step();
+  const int ev_capacity = test_event_log ? event_log_capacity() : 0;
+  amrex::Gpu::DeviceVector<double> ev_dev(
+      std::size_t(ev_capacity) * event_row_width, 0.0);
+  amrex::Gpu::DeviceVector<int> ev_count_dev(1, 0);
+  const EventLogSink ev_sink{test_event_log ? ev_dev.data() : nullptr,
+                             ev_count_dev.data(), ev_capacity};
+
   // The driver hands out the mutable source-term MultiFabs through write
   // scopes held for the whole walk (mcnux_gather.hxx; this routine declares
   // no WRITES: on the two groups in schedule.ccl).
   SourceWriteScopes source_writes(sgroups, "MCNuX_EpisodeDriver");
+
+  // The per-step packet motion bound ([MCNX-GPU-05] excursion bound,
+  // mcnux_excursion.hxx).
+  ExcursionGuard excursion("episode driver");
 
   for_each_packet_tile_raw([&](const CarpetX::level_t level, PacketContainer &,
                                const PacketIter &pti) {
@@ -236,11 +263,16 @@ extern "C" void MCNuX_EpisodeDriver(CCTK_ARGUMENTS) {
     const EpisodeAdvance advance{mgather,  fgather, views,     src,
                                  ap,       trp,     table_eval, S,
                                  dV,       dt_step, trp_dt_c,  audit_ptr,
-                                 esc_ptr,  sb_ptr};
+                                 esc_ptr,  sb_ptr,  ev_sink,
+                                 excursion.bound(level, pti.validbox()),
+                                 excursion.counts()};
     amrex::ParallelFor(np, [=] AMREX_GPU_DEVICE(long ip) noexcept {
       advance(ptd, ip, dt_step);
     });
   });
+  // Abort on a violation before anything consumes the step's packets or
+  // source terms.
+  excursion.fold();
   // Deposits made past a box face go to the cells that own them
   // ([MCNX-HYD-02]).
   source_writes.fold_ghosts();
@@ -252,6 +284,8 @@ extern "C" void MCNuX_EpisodeDriver(CCTK_ARGUMENTS) {
   // Fold the device audit into the step accumulator reset above, and the
   // step's escapes into the run-cumulative tally ([MCNX-GPU-05]).
   fold_episode_audit(audit_dev, "driver");
+  if (test_event_log)
+    fold_event_log(ev_dev, ev_count_dev, audit_dev, "driver");
   fold_escape_tally(esc_dev);
   if (table_mode)
     fold_clamp_counters(clamps);

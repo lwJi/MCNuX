@@ -103,7 +103,7 @@ and the CarpetX stack; the background formulas are corpus-derived closed forms
 | golden data | `MCNuX/test/<name>/` | committed TSV line-cuts and `norms/*.tsv` tables produced by the CarpetX writers at the primary seed |
 | tolerance config | `MCNuX/test/test.ccl` | `NPROCS 1` for every test; per-test `TEST` blocks only where a non-default tolerance is justified in-file |
 | `TestMCNuX` thorn | sibling thorn in the MCNuX repository | initial-data extensions only ([MCNX-VER-02]); no transport physics, no output machinery of its own |
-| non-harness gates | CI scripts / compile-time asserts (uncommitted to `specs/`) | build gates, inspection gates, the paramcheck-abort check (a deliberately-aborting run cannot be a harness test — the harness treats nonzero exit as failure) |
+| non-harness gates | CI scripts / compile-time asserts (uncommitted to `specs/`); the non-harness script gates (currently `agent_scripts/gate_paramcheck.sh`, with parameter files under `agent_scripts/gates/`), whose parameter files may activate `TestMCNuX` | build gates, inspection gates, the deliberately-aborting script gates of [MCNX-VER-06] (a deliberately-aborting run cannot be a harness test — the harness treats nonzero exit as failure) |
 
 Outputs: harness verdicts (every benchmark passes against its golden data), plus the
 gate results. Statistical checks output their standardized deviations as numeric data
@@ -239,18 +239,54 @@ gate results. Statistical checks output their standardized deviations as numeric
   |---|---|---|
   | `unit-selftest` | Minkowski, no transport; `MCNuX::run_selftests = yes` runs the self-test battery at initial time and writes one row per named check (measured error, pass flag) as TSV | the battery of [MCNX-VER-08]'s matrix: RNG KAT vectors and [0,1) closed forms, conversion-factor recomputation and round-trips, νx mapping and relabeling identities, monotonicity tripwire, tetrad/null identities, Tmunu closed forms, sign fixtures, range-policy fixtures, inversion-protocol fixtures, `sizeof(amrex::Real) == 8` |
   | `minkowski-freestream` | Minkowski, pinned initial packets, zero opacities | straight lines at `\|dx/dt\| = 1`, `p_i` constant to machine tier per step, flat-spacetime exactness of [geodesic-propagation](./geodesic-propagation.md) [MCNX-GEO-04] |
-  | `schwarzschild-pt` | `TestMCNuX` `"Schwarzschild"` (M = 1), fixed 32³ grid on `[2, 130]³` (`dx = 4M`, entirely in `r > M/2`), no interactions; pinned 8-packet fixture at isotropic `r ∈ [6M, 10M]`, integrated for `T = 100M`; three legs at `Δt = M/4, M/8, M/16` (re-pinned at golden capture from the original `h = M/16` base — see Open questions), harness tests `schwarzschild-pt`/`-dt2`/`-dt4` with golden `mcnux_packet_diag` TSVs; per-packet `p_t` written as TSV | `p_t` drift `\|p_t(T) − p_t(0)\|/\|p_t(0)\| ≤ 1e-5` for every trajectory at the base leg `Δt = M/4` (design bound — see Open questions; measured ≤ 6.9e-11, ~5 orders of margin); the three legs show convergence order ≥ 2 of the drift — the order requirement is never re-pinnable (measured: every per-packet order ≥ 2.88, max-norm orders 3.98/4.02) ([MCNX-GEO-04], [MCNX-GEO-05]) |
+  | `schwarzschild-pt` / `schwarzschild-pt-dt2` / `schwarzschild-pt-dt4` | `TestMCNuX` `"Schwarzschild"` (M = 1), fixed 32³ grid on `[2, 130]³` (`dx = 4M`, entirely in `r > M/2`), no interactions; pinned 8-packet fixture at isotropic `r ∈ [6M, 10M]`, integrated for `T = 100M`; three legs at `Δt = M/4, M/8, M/16` (re-pinned at golden capture from the original `h = M/16` base — see Open questions), harness tests `schwarzschild-pt`/`-dt2`/`-dt4` with golden `mcnux_packet_diag` TSVs; per-packet `p_t` written as TSV | `p_t` drift `\|p_t(T) − p_t(0)\|/\|p_t(0)\| ≤ 1e-5` for every trajectory at the base leg `Δt = M/4` (design bound — see Open questions; measured ≤ 6.9e-11, ~5 orders of margin); the three legs show convergence order ≥ 2 of the drift — the order requirement is never re-pinnable (measured: every per-packet order ≥ 2.88, max-norm orders 3.98/4.02) ([MCNX-GEO-04], [MCNX-GEO-05]) |
   | `emission-fixedseed` | equilibration box, analytic mode, one emission-only step | exact packet set (ids, states) golden; bin-center energies; count law; creation draw-map audit ([packet-representation-and-sampling](./packet-representation-and-sampling.md) [MCNX-PKT-05]) |
-  | `interactions-fixedseed` | uniform sphere, analytic mode, pinned small population, several steps; per-packet event log written as TSV | episode structure and draw-map audits ([MCNX-INT-06]; the constant five-draw diffusion audit of [MCNX-TRP-07]), the diffusion leg (prelude handoff and regime decision on Δt′_rem per [MCNX-TRP-06], causal cap, two-leg position update), discreteness, elasticity identities, id retirement, ledger closure per step |
-  | `ownership-multibox` | Minkowski, ≥ 2 boxes per rank, packets crossing box boundaries | after-step ownership invariant, bounded-motion audit, one-invocation-per-(patch, level) scheduling counter ([MCNX-GPU-05], [MCNX-GPU-06], [MCNX-CTX-03]) |
+  | `interactions-fixedseed` | uniform sphere, analytic mode, pinned small population, several steps; per-packet event log written as TSV | episode structure and draw-map audits ([MCNX-INT-06]), discreteness, elasticity identities, id retirement, ledger closure per step; this run never meets the diffusion criterion of [MCNX-TRP-06], so its golden data does not depend on the diffusion branch |
+  | `ownership-multibox` | Minkowski, ≥ 2 boxes per rank, packets crossing box boundaries | after-step ownership invariant; the recorded bounded-motion audit (derived bound and measured per-step maximum excursion archived as golden data, measured ≤ derived in every step); scheduling counter showing exactly one invocation per traversal of the routine's schedule bin (per `CCTK_EVOL` iteration for in-step routines), independent of the number of patches, levels and boxes, never per box or tile ([MCNX-GPU-05], [MCNX-GPU-06], [MCNX-CTX-03]) |
   | `cadence-lag` | uniform sphere, analytic mode, with ODESolvers evolving a trivial state; transport-step counter and source-tally checksums as norms | transport advances exactly once per `CCTK_EVOL` iteration; injected fluid step-change at iteration n first affects source reads at n+1; checkpoint/recovery leg reproduces partner-visible values ([MCNX-CTX-05], [MCNX-HYD-01], [MCNX-HYD-03]) |
-  | `trp-alpha-limit-explicit` / `trp-alpha-limit-relabeled` | equilibration box, analytic mode; the second parfile enables the relabeling with the fixed-α override pinned to α = 1 | the α → 1 limit check of [trapped-regime-treatment](./trapped-regime-treatment.md) [MCNX-TRP-05]: both parfiles are diffed against the **same golden numbers** (generated from the explicit run), so any divergence at α = 1 fails the harness at 1e-12 |
+  | `trp-alpha-limit-explicit` / `trp-alpha-limit-relabeled` | equilibration box, analytic mode; the second parfile enables the relabeling with the fixed-α override pinned to α = 1 | the α → 1 limit check of [trapped-regime-treatment](./trapped-regime-treatment.md) [MCNX-TRP-05]: both parfiles are diffed against the **same golden numbers** (generated from the explicit run), so any divergence at α = 1 fails the harness at 1e-12; a fixed α = 1 run is outside the selection rule, so the `κ_a′Δt_c ≤ ξ` diagnostic of [MCNX-TRP-04] does not apply to it |
+  | `source-zero-add` | Minkowski, no packets; a synthetic deposit contributor runs after the zero point of the source terms | zero-then-add ordering, deposit signs and ledger closure; golden `rad_force`, `lepton_source` and ledger rows ([MCNX-HYD-02], [MCNX-HYD-03], [MCNX-HYD-05], [MCNX-CTX-04]) |
+  | `schwarzschild-id` | `TestMCNuX` `"Schwarzschild"` writers only, no transport | golden metric, curvature and lapse fields; hosts the Schwarzschild closed-form leg of the Verification section ([MCNX-VER-02], [MCNX-VER-03]) |
+  | `hydro-sphere-id` | `TestMCNuX` `"uniform sphere"` writer only, no transport | golden `rho`, `temperature` (MeV), `Ye`, `vel`, `eps`, `press`; hosts the hydro closed-form leg of the Verification section ([MCNX-VER-02], [MCNX-VER-04], [MCNX-HYD-04]) |
+  | `hydro-sphere-gather` | packets on the uniform sphere | cell-centered fluid-state gather at the packet positions (containing cell); golden fluid diagnostic ([MCNX-INT-05], [MCNX-VER-04]) |
+  | `emit-smoke` | small emission run | created packet set and ledger closure golden ([MCNX-PKT-02], [MCNX-PKT-03], [MCNX-PKT-05], [MCNX-HYD-05]) |
+  | `absorb-smoke` | small run in which packets are absorbed | absorption applied as whole-packet removal with full-content deposit and id retirement; golden packet, source-term and ledger rows ([MCNX-INT-03], [MCNX-GPU-04], [MCNX-HYD-02], [MCNX-HYD-05]) |
+  | `escape-freestream` | free-streaming packets leaving the outer boundary | per-species escape tallies golden ([MCNX-GPU-05], [MCNX-GPU-04]) |
+  | `escape-episodes` | packets leaving the outer boundary through the episode driver | an escaped packet deposits nothing further; the ledger closes; golden packet, ledger and escape rows ([MCNX-GPU-05], [MCNX-HYD-05], [MCNX-INT-02]) |
+  | `creation-remainder-freestream` / `creation-remainder-episodes` | newly created packets are transported from their creation time to the end of the step, by free streaming in the first parfile and by episodes in the second | golden packet, emission, creation, ledger and escape rows; limitation: no surviving packet crosses a cell face in this pair, so the pair does not verify face crossing in the remainder ([MCNX-PKT-03], [MCNX-INT-02]) |
+  | `creation-remainder-escape` | packets created mid-step that leave the domain in the remainder of that step | golden ledger and escape rows ([MCNX-GPU-05], [MCNX-HYD-05], [MCNX-INT-02]) |
+  | `emission-persist-freestream` | emission-only run over several steps | packets created in earlier steps are pushed along geodesics in later steps ([MCNX-GEO-01], [MCNX-GPU-05], [MCNX-PKT-03]) |
+  | `clamp-diag` | synthetic tables with a pinned out-of-range fixture | exact per-axis clamp counts through the runtime channel ([MCNX-GPU-11], [MCNX-OPA-06]) |
+  | `ghost-fold-driver-onebox` / `ghost-fold-driver-twobox` | episode-driver run on the same domain as one box and split into two boxes on one rank | deposits made past a box face reach the owning cell; both members are diffed against the one-box capture, the two-box member at harness tolerance, never bitwise ([MCNX-HYD-02], [MCNX-HYD-05], [MCNX-GPU-05], [MCNX-RNG-08]) |
+  | `ghost-fold-emission-onebox` / `ghost-fold-emission-twobox` | emission run on the same domain as one box and split into two boxes on one rank | deposits made past a box face reach the owning cell; both members are diffed against the one-box capture, the two-box member at harness tolerance, never bitwise ([MCNX-HYD-02], [MCNX-HYD-05], [MCNX-GPU-05], [MCNX-RNG-08]) |
+  | `trp-alpha-select` | relabeling with the selection rule active, cells in each branch of the rule | per-cell diagnostic every step (the bound `κ_a′Δt_c ≤ ξ`, bitwise α reproduction); golden diagnostic and ledger rows ([MCNX-TRP-04], [MCNX-HYD-05]) |
+  | `trp-relabel-fixedseed` | the `trp-alpha-limit-relabeled` run with the selection rule active at α < 1 | golden packet, ledger, event-log and α-diagnostic rows that differ from the α = 1 leg `trp-alpha-limit-explicit`; a regression pin of both substitution sites (emission count law, event sampling), explicitly not the 4σ check of `stats-equilibration-relabeled` ([MCNX-TRP-01], [MCNX-TRP-02], [MCNX-TRP-04], [MCNX-HYD-05]) |
+  | `trp-diffusion-fixedseed` | analytic mode, pinned small population in a scattering-dominated cell above the diffusion criterion (`κ_s′ Δt′_rem > τ_diff`), several steps; per-packet event log written as TSV | the deterministic diffusion-leg sibling of `interactions-fixedseed`: prelude handoff and regime decision on Δt′_rem ([MCNX-TRP-06]); at most one diffusion episode per (packet, step) and none without a prior performed scattering; constant five-draw audit ([MCNX-TRP-07]); causal cap ([MCNX-TRP-08]); two-leg position update with both legs summing to the remainder ([MCNX-TRP-09]); atom identity ([MCNX-TRP-10]); ledger closure per step ([MCNX-HYD-05]) |
 
-  Two guards are non-harness by necessity: the paramcheck-abort check
-  (`CarpetX::use_subcycling = yes` must abort at `CCTK_PARAMCHECK`,
-  [carpetx-thorn-integration](./carpetx-thorn-integration.md) [MCNX-CTX-06]) and the
-  configure-without-CarpetX failure ([MCNX-CTX-02]) — both run as CI/script gates,
-  because the harness scores any nonzero exit as failure.
+  Checks whose pass condition is a deliberate abort are non-harness by necessity,
+  because the harness scores any nonzero exit as failure. They run as the non-harness
+  script gates (currently `agent_scripts/gate_paramcheck.sh`, with parameter files
+  under `agent_scripts/gates/`). A gate pairs a deliberately-aborting parameter file
+  with a valid twin that differs in exactly one parameter line; several aborting files
+  may share one twin. The aborting file must exit nonzero at the stated abort point
+  with the MCNuX error, and the twin must complete. The script gates include:
+
+  | Gate | Abort point | Requirement |
+  |---|---|---|
+  | `subcycling_{yes,no}` | `CCTK_PARAMCHECK` | [MCNX-CTX-06] of [carpetx-thorn-integration](./carpetx-thorn-integration.md): `CarpetX::use_subcycling = yes` must abort |
+  | `periodic_transport_{abort,ok}` | `CCTK_PARAMCHECK` | [MCNX-GPU-05], interim rule of [particle-container-and-gpu](./particle-container-and-gpu.md) |
+  | `multilevel_emission_{abort,ok}`; `multilevel_{interactions,closure,deposit}_abort` sharing the valid twin `multilevel_freestream_ok` | `CCTK_PARAMCHECK` | [MCNX-PKT-02], [MCNX-HYD-05], interim rule of [packet-representation-and-sampling](./packet-representation-and-sampling.md) and [hydro-coupling-source-terms](./hydro-coupling-source-terms.md) |
+  | `episode_cap_{driver,remainder}_{abort,ok}` | evolution time | [MCNX-INT-02] |
+  | `excursion_bound_{push,driver,remainder}_{abort,ok}` | evolution time | [MCNX-GPU-05] excursion-bound clause |
+
+  The configure-without-CarpetX failure ([MCNX-CTX-02]) is a separate, configure-time
+  gate: it is required, but it is not a parameter-file pair and not part of that
+  script. The gate list above is not exhaustive: the table-load lifecycle gates of
+  [MCNX-GPU-08] use the same mechanism.
+
+  Every harness test committed under `MCNuX/test/` is listed in the [MCNX-VER-06]
+  table or the [MCNX-VER-07] set with the ids it verifies; a benchmark added beyond the
+  binding set is listed in the same change.
 
 - **[MCNX-VER-07] Statistical checks reduce to norm-based numeric golden data.**
   Every statistical (4σ) check in the corpus is computed by an MCNuX analysis routine
@@ -261,7 +297,8 @@ gate results. Statistical checks output their standardized deviations as numeric
   archived z values are themselves golden numbers diffed at 1e-12 (a statistical check
   at pinned seed is deterministic; a code change that moves any estimator shows up as
   a golden diff even when `|z| ≤ 4` still holds). The binding statistical benchmark
-  set: `stats-emission` (count law, emitted energy, isotropy, and the νx g = 4 leg —
+  set contains at least:
+  `stats-emission` (count law, emitted energy, isotropy, and the νx g = 4 leg —
   νx emitted energy = 4× the single-species analytic law), `stats-beam` (transmitted
   fraction `exp(−κ_a L)` through an `η_scale = 0` slab), `stats-scatterbox` (Poisson
   event counts and post-scatter isotropy), `stats-equilibration-explicit` /
@@ -292,8 +329,7 @@ gate results. Statistical checks output their standardized deviations as numeric
 - Signature `(−,+,+,+)`; lapse `α`, shift `β^i`, spatial metric `γ_ij`;
   `p_t = −α² p^t + β^i p_i`; geometrized units `G = c = M_sun = 1` for coordinates,
   M, Δt, and packet momenta. In [MCNX-VER-03] `α` is the lapse; the trapped-regime
-  relabeling fraction α appears only in the `trp-alpha-limit` / relabeled-benchmark
-  rows.
+  relabeling fraction α appears only in the `trp-*` and relabeled-benchmark rows.
 - Microphysics: E and T in MeV, ρ in g/cm³, Yₑ dimensionless; `HydroBaseX::temperature`
   is populated in MeV by every test background; constants `c` and `hc` exactly as
   pinned by [conventions-and-units](./conventions-and-units.md) and
@@ -305,18 +341,30 @@ gate results. Statistical checks output their standardized deviations as numeric
 
 ## Verification
 
-This spec's own correctness is verified by the suite existing in exactly the pinned
+This spec's own correctness is verified by the suite existing in the pinned
 shape and by mechanical closure:
 
-- **Harness discovery (exact).** `flesh/lib/sbin/RunTestUtils.pl` discovers exactly
-  the benchmarks of [MCNX-VER-06]/[MCNX-VER-07] under `MCNuX/test/`; every parfile has
+- **Harness discovery (exact).** `flesh/lib/sbin/RunTestUtils.pl` discovers at least
+  the benchmark set of [MCNX-VER-06] and [MCNX-VER-07] under `MCNuX/test/`
+  (the set is a floor, not a closed list) and no harness test anywhere else; every
+  harness test committed under `MCNuX/test/` is listed in the [MCNX-VER-06] table or
+  the [MCNX-VER-07] set with the ids it verifies; a benchmark added beyond the binding
+  set is listed in the same change; every parfile has
   its same-named golden directory; every test runs `NPROCS 1` and passes at the
   1e-12 defaults (or a justified per-test block).
-- **Background closed forms (machine tier, `~1e-14`).** A `unit-selftest` leg
-  evaluates the `TestMCNuX` writers' outputs at pinned grid points against the closed
-  forms of [MCNX-VER-03]/[MCNX-VER-04]; on the Schwarzschild data it additionally
+- **Background closed forms (machine tier, `~1e-14`).** The closed-form leg
+  is hosted by the background benchmarks `schwarzschild-id` and `hydro-sphere-id`; the
+  equilibration-box profile is checked by the same leg in a benchmark that activates
+  that profile (which one is free). The leg is an MCNuX-side gated check that reads the
+  grid variables the `TestMCNuX` writers filled and compares them, at pinned grid
+  points, with the closed forms of [MCNX-VER-03] and [MCNX-VER-04] restated
+  independently (MCNuX never links `TestMCNuX`); its result rows are archived as golden
+  data. On the Schwarzschild data it additionally
   checks the algebraic identity `α (1 + M/(2r)) = 1 − M/(2r)` and `γ_ij = ψ⁴ δ_ij`
-  component-wise, each to `1e-14` relative at every sampled point.
+  component-wise. Both identities and all profile values hold to `1e-14` relative at
+  every sampled point. `unit-selftest` cannot host the leg (it runs on Minkowski with
+  `TestMCNuX` inactive), and the 1e-12 golden parity of the written fields is the
+  regression half of the check, not a substitute for it.
 - **Analytic-mode identities (machine tier).** `η(s, E)/κ_a(s, E)` equals
   `η_scale · c · 4πE³/(hc)³ · f_eq(E)` to `1e-14` relative wherever `κ_a0 > 0`; the
   mode switch changes no downstream code path (verified by the α = 1-style identical
@@ -352,53 +400,53 @@ names: benchmarks per [MCNX-VER-06]/[MCNX-VER-07]; `selftest:` legs of
 | [MCNX-RNG-07] | all `stats-*` benchmarks (z-score reduction per [MCNX-VER-07]) |
 | [MCNX-RNG-08] | gate: no bitwise cross-configuration assertion exists in the suite (inspection); norm-tolerance comparisons in `stats-*` cross-checks |
 | [MCNX-PKT-01] | emission-fixedseed (exact packet-set golden); interactions-fixedseed (id/weight immutability) |
-| [MCNX-PKT-02] | stats-emission (count law and g = 4 leg); emission-fixedseed (floor/Bernoulli determinism) |
+| [MCNX-PKT-02] | stats-emission (count law and g = 4 leg); emission-fixedseed (floor/Bernoulli determinism); emit-smoke; gate: multi-level refusal `multilevel_emission_{abort,ok}` (interim) |
 | [MCNX-PKT-03] | emission-fixedseed (bin-center exactness, weight `E_p/ν`, position/time draws) |
 | [MCNX-PKT-04] | selftest: static-flat tetrad identity, null and ν-recovery identities; stats-emission isotropy |
 | [MCNX-PKT-05] | emission-fixedseed draw-map audit (exact `(q, e, k)` trace) |
-| [MCNX-PKT-06] | stats-emission |
+| [MCNX-PKT-06] | stats-emission (per-species aggregate over all cells and energy bins: count, energy through the `E_p` identity, isotropy moments) |
 | [MCNX-GEO-01] | schwarzschild-pt (drift + convergence legs); minkowski-freestream |
 | [MCNX-GEO-02] | selftest: null-closure identity `α²(p^t)² = γ^{ij} p_i p_j`; schwarzschild-pt |
 | [MCNX-GEO-03] | selftest: linear-field gather exactness (values and derivatives) |
 | [MCNX-GEO-04] | minkowski-freestream (flat exactness); schwarzschild-pt Δt-convergence legs (order ≥ 2) |
 | [MCNX-GEO-05] | schwarzschild-pt (`p_t` drift ≤ 1e-5 at base `Δt = M/4`, measured ≤ 6.9e-11; convergent at order ≥ 2 across the `M/4, M/8, M/16` legs) |
 | [MCNX-INT-01] | stats-beam (`exp(−κ_a L)`); interactions-fixedseed (episode kinematics audit) |
-| [MCNX-INT-02] | interactions-fixedseed (episode/competition audit); stats-scatterbox (Poisson counts) |
+| [MCNX-INT-02] | interactions-fixedseed (episode/competition audit); stats-scatterbox (Poisson counts); gate: `episode_cap_{driver,remainder}_{abort,ok}` |
 | [MCNX-INT-03] | interactions-fixedseed (discreteness: weights never change, whole-packet removal); stats-beam |
 | [MCNX-INT-04] | selftest: elasticity/null identities per scattering event; stats-scatterbox isotropy |
 | [MCNX-INT-05] | selftest: coefficient provenance parity (event-side κ equals coefficient-interface value bitwise) |
 | [MCNX-INT-06] | interactions-fixedseed draw-map audit |
-| [MCNX-TRP-01] | trp-alpha-limit-explicit; stats-equilibration-explicit |
-| [MCNX-TRP-02] | selftest: relabeling formulas and the two invariants (`η′/κ_a′ = η/κ_a`, `κ_a′ + κ_s′ = κ_a + κ_s`) |
+| [MCNX-TRP-01] | trp-alpha-limit-explicit; trp-relabel-fixedseed (deterministic α < 1 pin); stats-equilibration-explicit |
+| [MCNX-TRP-02] | selftest: relabeling formulas and the two invariants (`η′/κ_a′ = η/κ_a`, `κ_a′ + κ_s′ = κ_a + κ_s`); trp-relabel-fixedseed (both substitution sites at α < 1) |
 | [MCNX-TRP-03] | selftest: convention tripwire (monotonicity of κ_a′ and κ_s′ in α) |
-| [MCNX-TRP-04] | selftest: α-selection rule reproduction; per-cell `κ_a′Δt_c ≤ ξ` diagnostic in stats-equilibration-relabeled |
+| [MCNX-TRP-04] | selftest: α-selection rule reproduction; per-cell `κ_a′Δt_c ≤ ξ` diagnostic with the selection rule active in trp-alpha-select, trp-relabel-fixedseed and stats-equilibration-relabeled |
 | [MCNX-TRP-05] | trp-alpha-limit-explicit vs trp-alpha-limit-relabeled (identical golden numbers) |
-| [MCNX-TRP-06] | interactions-fixedseed diffusion leg (prelude handoff, regime decision on Δt′_rem); trp-overlap-consistency |
-| [MCNX-TRP-07] | interactions-fixedseed diffusion draw-map audit (constant five draws) |
-| [MCNX-TRP-08] | stats-diffusion (atom frequency; r̃ moments); interactions-fixedseed (causal cap) |
-| [MCNX-TRP-09] | interactions-fixedseed diffusion leg (two-leg position update); machine-tier f_free-limit identities |
-| [MCNX-TRP-10] | stats-diffusion (cos θ₂ distribution); machine-tier atom identity (cos θ₂ = 1) |
+| [MCNX-TRP-06] | trp-diffusion-fixedseed (prelude handoff, regime decision on Δt′_rem); trp-overlap-consistency |
+| [MCNX-TRP-07] | trp-diffusion-fixedseed draw-map audit (constant five draws) |
+| [MCNX-TRP-08] | stats-diffusion (atom frequency; r̃ moments); trp-diffusion-fixedseed (causal cap) |
+| [MCNX-TRP-09] | trp-diffusion-fixedseed (two-leg position update; machine-tier f_free-limit identities) |
+| [MCNX-TRP-10] | stats-diffusion (cos θ₂ distribution); trp-diffusion-fixedseed (machine-tier atom identity: cos θ₂ = 1) |
 | [MCNX-OPA-01] | selftest: kernel parity — MCNuX values vs directly-invoked WeakLibInterp `_Point` kernels, bitwise, all five families (for Iso, the kernel moment `Φ₀`, not `κ_s`) |
 | [MCNX-OPA-02] | selftest: Kelvin call-boundary fixtures at every family (incl. NES/Pair) |
 | [MCNX-OPA-03] | selftest: log10-ownership fixtures (raw vs pre-logged argument parity) |
 | [MCNX-OPA-04] | selftest: Kirchhoff-closure identity; selftest: elastic-opacity normalization (`κ_s = 4πE²Φ₀` to `1e-14`, electron types); gate: production-table `κ_s` magnitude check (within a factor 1.5 of the independent free-nucleon neutral-current estimate; skipped when the tables are absent); stats-equilibration-explicit (spectrum → f_eq) |
 | [MCNX-OPA-05] | selftest: νx mapping identities (zeros exact; ½-mean to `1e-14`) |
-| [MCNX-OPA-06] | selftest: range-policy fixtures (transparency floor, clamping, no-NaN, clamp counters) |
-| [MCNX-OPA-07] | selftest: inversion-protocol fixtures (`Error ≠ 0 ⇒ T = 0` surfaced; test-mode hard failure) |
+| [MCNX-OPA-06] | selftest: range-policy fixtures (transparency floor, clamping, no-NaN, clamp counters); clamp-diag (runtime per-axis clamp counts) |
+| [MCNX-OPA-07] | selftest: inversion-protocol fixtures (`Error ≠ 0 ⇒ T = 0` surfaced and rejected by the usability predicate); the test-mode hard failure is verified with the first inversion consumer (none exists in the baseline) |
 | [MCNX-OPA-08] | mech: snapshot anchoring against the committed `.h5ls` fixtures, re-run every validator invocation |
 | [MCNX-HYD-01] | cadence-lag (checkpoint/recovery leg); gate: validity-machinery run (complete READS/WRITES) |
 | [MCNX-HYD-02] | selftest: sign fixtures (single-event ledger entries); interactions-fixedseed ledger closure |
 | [MCNX-HYD-03] | cadence-lag (zero/add/read ordering); gate: contributor-split meta-test + poison/checksum run |
-| [MCNX-HYD-04] | cadence-lag (one-step lag); MeV interface exercised by every `TestMCNuX` background ([MCNX-VER-04]); gate: coupled-configuration checklist |
-| [MCNX-HYD-05] | per-step five-channel ledger-closure diagnostic in every deterministic benchmark (relative 1e-13) |
+| [MCNX-HYD-04] | cadence-lag (one-step lag); MeV interface exercised by every `TestMCNuX` background ([MCNX-VER-04]), hydro-sphere-id among them; gate: coupled-configuration checklist in [hydro-coupling-source-terms](./hydro-coupling-source-terms.md) (Verification) |
+| [MCNX-HYD-05] | per-step five-channel ledger-closure diagnostic in every deterministic benchmark (relative 1e-13); gate: multi-level refusal `multilevel_{interactions,closure,deposit}_abort` (interim) |
 | [MCNX-HYD-06] | selftest: Tmunu closed forms (one-packet cell value; uniform and linear `q` fields; vertex-total identity) |
 | [MCNX-HYD-07] | gate: output-surface audit (MCNuX writes only its own variables + the optional TmunuBaseX contribution); mech: D15 no-GRMHD-citation sweep |
 | [MCNX-GPU-01] | gate: compile-time layout pin (`ParticleContainerPureSoA` static_assert; trivially-copyable tile view) |
 | [MCNX-GPU-02] | gate: GPU-backend build of every per-packet operator as device kernels + by-value POD capture inspection |
 | [MCNX-GPU-03] | gate: compile-time schema check (one SoA component per physical component, binary64); emission-fixedseed |
 | [MCNX-GPU-04] | interactions-fixedseed id-contract leg (uniqueness, immutability, retirement, bit 63 clear) |
-| [MCNX-GPU-05] | escape-freestream (escape-tally clause: per-species escape tallies at the outer boundary); ownership-multibox (`OK()`-style placement check after every step) |
-| [MCNX-GPU-06] | ownership-multibox (bounded-motion audit: measured ≤ derived; regrid leg redistributes before next transport op) |
+| [MCNX-GPU-05] | escape-freestream, escape-episodes, creation-remainder-escape (escape-tally clause: per-species escape tallies at the outer boundary); ownership-multibox (`OK()`-style placement check after every step; recorded bounded-motion audit); always-on excursion check with gate: `excursion_bound_{push,driver,remainder}_{abort,ok}`; gate: `periodic_transport_{abort,ok}` (interim) |
+| [MCNX-GPU-06] | ownership-multibox (recorded per-step maximum excursion ≤ derived bound; regrid leg redistributes before next transport op) |
 | [MCNX-GPU-07] | gate: inspection — no host per-particle loops, no AoS container in MCNuX; mech: anti-pattern needle in both technical specs |
 | [MCNX-GPU-08] | gate: load-lifecycle check (table source + nonexistent/malformed table path aborts before evolution; valid paths read each baseline table exactly once per run via a load-count observable) |
 | [MCNX-GPU-09] | selftest: residency parity (device-view coefficients inside a packet kernel bitwise equal to host pure-function evaluation at pinned in-range points); gate: inspection — runtime table consumers receive the range-enforced wrapper, no null-view evaluator reachable |
@@ -406,25 +454,25 @@ names: benchmarks per [MCNX-VER-06]/[MCNX-VER-07]; `selftest:` legs of
 | [MCNX-GPU-11] | gate: clamp-reporting check (all-in-range table-mode run reports exactly zero on every axis counter; pinned out-of-range fixture reports the exact expected per-axis counts through the runtime channel) |
 | [MCNX-CTX-01] | gate: build + inspection (grid access via `carpetx.hxx`/MultiFab/`Array4`/`indextype` only); validity-machinery run |
 | [MCNX-CTX-02] | gate: configure without CarpetX fails on `REQUIRES CarpetX`; pinned ThornList builds clean |
-| [MCNX-CTX-03] | ownership-multibox scheduling-mode counter (one invocation per (patch, level), never per tile) |
+| [MCNX-CTX-03] | ownership-multibox scheduling-mode counter: exactly one invocation per traversal of the routine's schedule bin (per `CCTK_EVOL` iteration for in-step routines), independent of the number of patches, levels and boxes, never per box or tile |
 | [MCNX-CTX-04] | gate: poison/presync validity run + deliberately-under-declared meta-test fires |
 | [MCNX-CTX-05] | cadence-lag (once-per-EVOL counter; one-step lag golden TSV) |
-| [MCNX-CTX-06] | gate: paramcheck-abort check (`use_subcycling = yes` aborts; `no` runs) |
+| [MCNX-CTX-06] | gate: paramcheck-abort check `subcycling_{yes,no}` (`use_subcycling = yes` aborts; `no` runs) |
 | [MCNX-CTX-07] | gate: inspection (interpolator execution model absent from MCNuX); mech: anti-pattern needle in both technical specs |
 | [MCNX-VER-01] | harness discovery gate: every benchmark is a discovered `<name>.par` + golden dir, `NPROCS 1`, 1e-12 defaults |
 | [MCNX-VER-02] | gate: `TestMCNuX` ccl inspection (extension idiom, keyword values, hook-group scheduling); backgrounds exercised by schwarzschild-pt and the hydro benchmarks |
-| [MCNX-VER-03] | selftest: Schwarzschild writer closed-form leg; schwarzschild-pt |
-| [MCNX-VER-04] | selftest: hydro-profile closed-form leg; stats-equilibration-explicit, stats-beam (profiles in use) |
+| [MCNX-VER-03] | schwarzschild-id (closed-form leg; golden fields); schwarzschild-pt |
+| [MCNX-VER-04] | hydro-sphere-id (closed-form leg; golden fields); hydro-sphere-gather; stats-equilibration-explicit, stats-beam (profiles in use) |
 | [MCNX-VER-05] | selftest: analytic-mode identity legs; stats-emission νx leg; stats-equilibration pair |
-| [MCNX-VER-06] | harness run: the pinned benchmark set exists and passes; α-limit golden identity |
+| [MCNX-VER-06] | harness run: at least the binding benchmark set exists and passes; every harness test committed under `MCNuX/test/` is listed in the [MCNX-VER-06] table or the [MCNX-VER-07] set with the ids it verifies; α-limit golden identity |
 | [MCNX-VER-07] | statistical-reduction audit: every 4σ check appears as a z-score row with `\|z\| ≤ 4` in committed golden data |
 | [MCNX-VER-08] | mech: requirement-id closure (ownership, declaration, coverage; phantom rows rejected) on every validator run |
 | [MCNX-BLD-01] | gate: repository/arrangement layout audit; pinned ThornList compiles both thorns |
 | [MCNX-BLD-02] | gate: configure-time dependency checks (`REQUIRES CarpetX`, `REQUIRES WeakLibInterp`); build without either fails |
 | [MCNX-BLD-03] | selftest: `sizeof(amrex::Real) == 8` and `sizeof(amrex::ParticleReal) == 8`; gate: CPU and GPU configurations both build |
 | [MCNX-BLD-04] | gate: the pinned test ThornList configures, builds, and runs the full harness suite clean |
-| [MCNX-BLD-05] | harness discovery gate: all benchmarks (and only they) discovered under `MCNuX/test/`; `TestMCNuX` ships no `test/` directory |
-| [MCNX-BLD-06] | gate: production-parfile audit — no non-test parfile activates `TestMCNuX` |
+| [MCNX-BLD-05] | harness discovery gate: every benchmark is discovered under `MCNuX/test/` and no harness test anywhere else; `TestMCNuX` ships no `test/` directory |
+| [MCNX-BLD-06] | gate: production-parfile audit — `TestMCNuX` is in ActiveThorns only in `MCNuX/test/*.par` and the parameter files of the non-harness script gates (currently `agent_scripts/gate_paramcheck.sh`, with parameter files under `agent_scripts/gates/`); MCNuX builds and starts without `TestMCNuX` |
 
 ### Mechanical (validator)
 
@@ -451,7 +499,9 @@ Correctness requirements section.
   are archived — once golden data is committed, these become pinned per benchmark by
   that data.
 - Adding benchmarks and matrix rows beyond the binding set (the matrix grows by
-  append; removing or weakening a pinned benchmark is a spec change).
+  append; removing or weakening a pinned benchmark is a spec change). Each added
+  harness test is listed in the [MCNX-VER-06] table or the [MCNX-VER-07] set with the
+  ids it verifies, in the same change.
 - How the non-harness gates are scripted (CI harness, shell, ctest) — their pass/fail
   criteria above are binding, their packaging is not.
 - How the analysis routines compute σ (analytic propagation vs documented sample

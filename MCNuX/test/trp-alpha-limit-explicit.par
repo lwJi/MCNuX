@@ -55,6 +55,11 @@
 #     packet's row reverts to all-zero and stays zero.
 #   * MCNuX::mcnux_ledger_diag — the five-channel closure verdict table:
 #     lg_pass = 1 on every row of every iteration.
+#   * MCNuX::mcnux_event_log — the per-packet event log (one row per sampling
+#     episode of the step, sorted by packet key and event counter; see
+#     interactions-fixedseed.par). It logs nothing scheme-specific, so the
+#     relabeled leg must reproduce it: identical per-packet event sequences,
+#     drawn values included, are the [MCNX-TRP-05] obligation itself.
 # Fixed-seed re-runs reproduce every TSV bitwise ([MCNX-RNG-06]).
 #
 # ODESolvers must be active: ADMBaseX and HydroBaseX initial data are both
@@ -81,6 +86,7 @@ MCNuX::enable_interactions = yes
 MCNuX::test_emission = yes
 MCNuX::test_ledger_closure = yes
 MCNuX::test_id_contract = yes
+MCNuX::test_event_log = yes
 MCNuX::test_synthetic_packets = no
 MCNuX::test_synthetic_deposit = no
 MCNuX::test_fluid_gather = no
@@ -136,9 +142,11 @@ IO::out_fileinfo = "axis labels"
 
 CarpetX::out_metadata = no
 
-# The golden data: the per-packet diagnostic table and the five-channel
-# ledger-closure verdict table, one file per iteration.
+# The golden data: the per-packet diagnostic table, the five-channel
+# ledger-closure verdict table and the per-packet event log, one file per
+# iteration.
 CarpetX::out_tsv_vars = "
     MCNuX::mcnux_packet_diag
     MCNuX::mcnux_ledger_diag
+    MCNuX::mcnux_event_log
 "

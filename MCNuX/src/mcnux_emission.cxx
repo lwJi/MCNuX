@@ -50,6 +50,7 @@
 #include "mcnux_deposit.hxx"
 #include "mcnux_emission.hxx"
 #include "mcnux_escape.hxx"
+#include "mcnux_eventlog.hxx"
 #include "mcnux_fluid.hxx"
 #include "mcnux_interactions.hxx" // opacity_cgs_to_code (alpha selection)
 #include "mcnux_particles.hxx"
@@ -226,6 +227,16 @@ extern "C" void MCNuX_Emission(CCTK_ARGUMENTS) {
   double *const ep_audit_ptr =
       enable_interactions ? ep_audit_dev.data() : nullptr;
 
+  // Per-packet event log of the remainder pass (mcnux_eventlog.hxx), one
+  // buffer for all boxes. Off (null row pointer) unless test_event_log, which
+  // the parameter check ties to enable_interactions.
+  const int ev_capacity = test_event_log ? event_log_capacity() : 0;
+  amrex::Gpu::DeviceVector<double> ev_dev(
+      std::size_t(ev_capacity) * event_row_width, 0.0);
+  amrex::Gpu::DeviceVector<int> ev_count_dev(1, 0);
+  const EventLogSink ev_sink{test_event_log ? ev_dev.data() : nullptr,
+                             ev_count_dev.data(), ev_capacity};
+
   // Created packets per species and rejected counts (count_slot_rejected).
   amrex::Gpu::DeviceVector<amrex::Long> tally_dev(count_num_slots,
                                                   amrex::Long(0));
@@ -238,6 +249,11 @@ extern "C" void MCNuX_Emission(CCTK_ARGUMENTS) {
   // scopes held for the whole walk (mcnux_gather.hxx; this routine declares
   // no WRITES: on the two groups in schedule.ccl).
   SourceWriteScopes source_writes(sgroups, "MCNuX_Emission");
+
+  // The per-step packet motion bound of the remainder pass ([MCNX-GPU-05]
+  // excursion bound, mcnux_excursion.hxx). A new packet's starting box is the
+  // box of its creation cell. Allocated whether or not interactions are on.
+  ExcursionGuard excursion("creation-step remainder");
 
   for (int patch = 0; patch < num_packet_patches(); ++patch) {
     PacketContainer &pc = packet_population(patch);
@@ -596,17 +612,20 @@ extern "C" void MCNuX_Emission(CCTK_ARGUMENTS) {
         // packets the push/episode driver already advanced this step and must
         // not be touched; slot numbers are valid only until Redistribute().
         // -------------------------------------------------------------
+        const ExcursionBound xbound = excursion.bound(level_h, bx);
+        amrex::Long *const exc_ptr = excursion.counts();
         if (enable_interactions) {
           const EpisodeAdvance advance{mgather, fgather,    views,   src,
                                        ap,      trp,        table_eval, S,
                                        dV,      dt,         trp_dt_c,
-                                       ep_audit_ptr, esc_ptr, nullptr};
+                                       ep_audit_ptr, esc_ptr, nullptr,
+                                       ev_sink, xbound,    exc_ptr};
           amrex::ParallelFor(total,
                              [=] AMREX_GPU_DEVICE(amrex::Long ord) noexcept {
                                advance(ptd, old_np + ord, remainder_ptr[ord]);
                              });
         } else {
-          const FreeStreamAdvance advance{mgather, esc_ptr};
+          const FreeStreamAdvance advance{mgather, esc_ptr, xbound, exc_ptr};
           amrex::ParallelFor(total,
                              [=] AMREX_GPU_DEVICE(amrex::Long ord) noexcept {
                                advance(ptd, old_np + ord, remainder_ptr[ord]);
@@ -619,6 +638,11 @@ extern "C" void MCNuX_Emission(CCTK_ARGUMENTS) {
       }
     }
   }
+
+  // Abort on a violation before anything consumes the step's packets or
+  // source terms. After all boxes: a box that created nothing skipped the
+  // synchronization at its end, and fold() synchronizes.
+  excursion.fold();
 
   // Deposits the remainder pass made past a box face go to the cells that own
   // them ([MCNX-HYD-02]); after all boxes, since any box can deposit into a
@@ -649,6 +673,9 @@ extern "C" void MCNuX_Emission(CCTK_ARGUMENTS) {
   fold_escape_tally(esc_dev);
   if (enable_interactions)
     fold_episode_audit(ep_audit_dev, "creation-step remainder");
+  if (test_event_log)
+    fold_event_log(ev_dev, ev_count_dev, ep_audit_dev,
+                   "creation-step remainder");
 
   // Both passes count clamps. A box that created nothing skipped the
   // synchronization at its end.

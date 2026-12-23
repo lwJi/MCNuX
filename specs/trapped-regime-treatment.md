@@ -367,9 +367,9 @@ the correlated momentum redraw that finish the step.
   (0, 1]: `κ_a′(α₁) < κ_a′(α₂)` and `κ_s′(α₁) > κ_s′(α₂)` — the monotonicity
   signature of the 2021 convention; the flipped convention reverses both and fails
   this check.
-- **Control enforcement (exact).** In every step of every relabeled benchmark, the
-  per-cell diagnostic verifies `κ_a′Δt_c ≤ ξ` and (selection rule active) reproduces
-  `α = min(1, ξ/(κ_a Δt_c))` bitwise from the cell's κ_a.
+- **Control enforcement (exact).** In every step of every relabeled benchmark run
+  with the selection rule active, the per-cell diagnostic verifies `κ_a′Δt_c ≤ ξ` and
+  reproduces `α = min(1, ξ/(κ_a Δt_c))` bitwise from the cell's κ_a.
 - **α → 1 limit (exact tier / golden parity).** The [MCNX-TRP-05] check: relabeled
   run at fixed α = 1 vs explicit run, same seed, single rank — bitwise-identical
   per-packet event logs and packet populations; golden outputs identical at
@@ -386,13 +386,13 @@ the correlated momentum redraw that finish the step.
   normalized truncated distribution `f(r̃)/F(r̃_max)` on `[0, r̃_max)`; (3) the
   sampled cos θ₂ distribution, conditioned on f_free bins, is within 4σ of the
   restated θ₂ law of [MCNX-TRP-10] with the interpolated B(f_free).
-- **Scheme identities (exact / machine tier `~1e-14`).** In a pinned deterministic
-  diffusion run: every atom-branch episode ends with the outgoing direction equal to
-  `n̂_f` and `cos θ₂ = 1` exactly; at `f_free = 1` the position update is a pure
-  geodesic push over `Δt_rem` (advection leg exactly zero); as `f_free → 0` the
-  update reduces to pure fluid advection `x^i ← x^i + (u^i/u^t) Δt_rem` (machine
-  tier); and the two legs' coordinate times sum to `Δt_rem` exactly, so every packet
-  ends the step on the step boundary.
+- **Scheme identities (exact / machine tier `~1e-14`).** In the deterministic diffusion
+  benchmark `trp-diffusion-fixedseed` ([verification-suite-design](./verification-suite-design.md)):
+  every atom-branch episode ends with the outgoing direction equal to `n̂_f` and
+  `cos θ₂ = 1` exactly; at `f_free = 1` the position update is a pure geodesic push over
+  `Δt_rem` (advection leg exactly zero); as `f_free → 0` the update reduces to pure fluid
+  advection `x^i ← x^i + (u^i/u^t) Δt_rem` (machine tier); and the two legs' coordinate
+  times sum to `Δt_rem` exactly, so every packet ends the step on the step boundary.
 - **Overlap consistency (`trp-overlap-consistency`, statistical, 4σ).** In a
   moderate-depth cell (`κ_s′ Δt′_rem` near `τ_diff`), runs with the threshold set
   just above and just below produce end-of-step packet position and direction
@@ -400,8 +400,8 @@ the correlated momentum redraw that finish the step.
   prelude up to and including the first performed scattering, so they differ only in
   how the step remainder is finished — the discrete event loop and the diffusion
   episode must join smoothly where both are valid.
-- **Draw-map audit (exact, constant).** A `(q, e, k)` trace of a pinned
-  diffusion-regime run matches [MCNX-TRP-07] exactly: exactly five draws per
+- **Draw-map audit (exact, constant).** A `(q, e, k)` trace of
+  `trp-diffusion-fixedseed` matches [MCNX-TRP-07] exactly: exactly five draws per
   diffusion episode, both branches, in the pinned order, with the discrete prelude's
   episodes audited per [MCNX-INT-06].
 

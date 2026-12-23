@@ -120,6 +120,7 @@ void append_clamp_rows(Battery &b);          // rows 188..191
 void append_table_emission_rows(Battery &b); // rows 192..193
 void append_ledger_packet_scale_rows(Battery &b); // rows 194..195
 void append_elastic_rate_rows(Battery &b);        // rows 196..197
+void append_excursion_rows(Battery &b);           // row 198
 
 } // namespace MCNuX
 

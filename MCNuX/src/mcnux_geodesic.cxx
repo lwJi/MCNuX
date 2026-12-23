@@ -583,7 +583,11 @@ extern "C" void MCNuX_SeedScatterboxPackets(CCTK_ARGUMENTS) {
 // The geodesic push
 // ---------------------------------------------------------------------------
 
-// One transport step of free streaming for every packet: per tile, one
+// One transport step of free streaming for every packet that exists when the
+// routine runs. It serves the synthetic fixture and emission-only runs
+// (enable_emission without enable_interactions; MCNuX/schedule.ccl), where the
+// packets created in earlier steps keep moving and those created later in
+// this step are advanced over their remainder by MCNuX_Emission. Per tile, one
 // device kernel applying FreeStreamAdvance of mcnux_advance.hxx —
 // geodesic_step_cellwise (RK4 on the [MCNX-GEO-01]
 // RHS with the trilinear gather of [MCNX-GEO-03], sub-stepped at cell-face
@@ -603,10 +607,12 @@ extern "C" void MCNuX_SeedScatterboxPackets(CCTK_ARGUMENTS) {
 // The unconditional per-patch Redistribute() afterwards compacts the
 // invalidated slots and re-establishes ownership ([MCNX-GPU-06] ordering;
 // the bounded/local redistribution of specs/particle-container-and-gpu.md
-// remains a later refinement of that call). The fill_packet_diag after it
-// zeroes then refills the golden table from LIVE packets only, so an
-// escaped packet's row flipping to all-zero is the built-in
-// discrete-removal observable (the `escape-freestream` benchmark).
+// remains a later refinement of that call). With the synthetic fixture, the
+// fill_packet_diag after it zeroes then refills the golden table from LIVE
+// packets only, so an escaped packet's row flipping to all-zero is the
+// built-in discrete-removal observable (the `escape-freestream` benchmark).
+// In emission-only runs the table is left alone: it has storage only with
+// test_emission, and MCNuX_EmissionDiag then refills it later in the step.
 extern "C" void MCNuX_GeodesicPush(CCTK_ARGUMENTS) {
   DECLARE_CCTK_ARGUMENTS_MCNuX_GeodesicPush;
   DECLARE_CCTK_PARAMETERS;
@@ -620,16 +626,24 @@ extern "C" void MCNuX_GeodesicPush(CCTK_ARGUMENTS) {
   amrex::Gpu::DeviceVector<double> esc_dev(escape_num_slots, 0.0);
   double *const esc_ptr = esc_dev.data();
 
-  for_each_packet_tile(groups, [&](PacketContainer &, int, const PacketIter &pti,
-                                   const VertexMetricGather gather) {
+  // The per-step packet motion bound ([MCNX-GPU-05] excursion bound,
+  // mcnux_excursion.hxx), for both schedule blocks of this routine.
+  ExcursionGuard excursion("geodesic push");
+
+  for_each_packet_tile_raw([&](const CarpetX::level_t level, PacketContainer &,
+                               const PacketIter &pti) {
     const long np = pti.numParticles();
     const auto ptd = pti.GetParticleTile().getParticleTileData();
-    const FreeStreamAdvance advance{gather, esc_ptr};
+    const VertexMetricGather gather = make_gather(level, groups, pti);
+    const FreeStreamAdvance advance{gather, esc_ptr,
+                                    excursion.bound(level, pti.validbox()),
+                                    excursion.counts()};
     amrex::ParallelFor(np, [=] AMREX_GPU_DEVICE(long ip) noexcept {
       advance(ptd, ip, dt);
     });
   });
-  amrex::Gpu::streamSynchronize();
+  // Abort on a violation before Redistribute() consumes the step's packets.
+  excursion.fold();
 
   for (int patch = 0; patch < num_packet_patches(); ++patch)
     packet_population(patch).Redistribute();
@@ -638,8 +652,9 @@ extern "C" void MCNuX_GeodesicPush(CCTK_ARGUMENTS) {
   // never reset; surfaced by MCNuX_EscapeDiag when gated on).
   fold_escape_tally(esc_dev);
 
-  fill_packet_diag(groups, {pk_x, pk_y, pk_z, pk_px, pk_py, pk_pz, pk_pt},
-                   packet_diag_size());
+  if (test_synthetic_packets)
+    fill_packet_diag(groups, {pk_x, pk_y, pk_z, pk_px, pk_py, pk_pz, pk_pt},
+                     packet_diag_size());
 }
 
 // ---------------------------------------------------------------------------

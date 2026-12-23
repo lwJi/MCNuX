@@ -20,7 +20,10 @@
 # golden numbers, per the own-correctness clause of
 # specs/verification-suite-design.md:328-329) — they were never captured
 # from this parfile's own output, which would compare the relabeled run
-# against itself and prove nothing.
+# against itself and prove nothing. That holds for all three golden groups,
+# the per-packet event log MCNuX::mcnux_event_log included: its copy here is
+# the explicit leg's log, so a relabeled run whose event sequence or drawn
+# values differed at alpha = 1 fails the harness.
 #
 # ODESolvers must be active: ADMBaseX and HydroBaseX initial data are both
 # scheduled IN ODESolvers_Initial, and the driver reads metric and fluid.
@@ -46,6 +49,7 @@ MCNuX::enable_interactions = yes
 MCNuX::test_emission = yes
 MCNuX::test_ledger_closure = yes
 MCNuX::test_id_contract = yes
+MCNuX::test_event_log = yes
 MCNuX::test_synthetic_packets = no
 MCNuX::test_synthetic_deposit = no
 MCNuX::test_fluid_gather = no
@@ -102,9 +106,11 @@ IO::out_fileinfo = "axis labels"
 
 CarpetX::out_metadata = no
 
-# The golden data: the per-packet diagnostic table and the five-channel
-# ledger-closure verdict table, one file per iteration.
+# The golden data: the per-packet diagnostic table, the five-channel
+# ledger-closure verdict table and the per-packet event log, one file per
+# iteration.
 CarpetX::out_tsv_vars = "
     MCNuX::mcnux_packet_diag
     MCNuX::mcnux_ledger_diag
+    MCNuX::mcnux_event_log
 "
