@@ -48,7 +48,9 @@
 
 #include "mcnux_escape.hxx" // outside_domain
 
-#include <AMReX_Extension.H> // AMREX_FORCE_INLINE, before GpuAtomic
+// AMReX_GpuAtomic.H does not compile on its own: it uses AMREX_FORCE_INLINE
+// and, in device builds only, amrex::ignore_unused. <AMReX.H> provides both.
+#include <AMReX.H>
 #include <AMReX_GpuAtomic.H>
 #include <AMReX_GpuContainers.H>
 #include <AMReX_GpuQualifiers.H>
