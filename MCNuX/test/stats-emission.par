@@ -58,8 +58,9 @@
 # test_synthetic_packets, test_fluid_gather: their SIZE=8 tables hard-error
 # at 2^20-scale populations — the stats output is an aggregate reduction,
 # never a per-packet table); the ledger closure is off (covered by
-# emission-fixedseed at small count). No geodesic push is scheduled (it is
-# gated on test_synthetic_packets), so the emission fill pass dominates.
+# emission-fixedseed at small count). MCNuX_GeodesicPush is scheduled (the
+# emission-only variant, which touches no diagnostic table) but finds an empty
+# population in this single step, so the emission fill pass dominates.
 #
 # ODESolvers must be active: ADMBaseX and HydroBaseX initial data are both
 # scheduled IN ODESolvers_Initial, and the emission loop reads metric and

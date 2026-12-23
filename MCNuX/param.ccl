@@ -55,7 +55,9 @@ BOOLEAN test_ledger_closure "Audit the per-step five-channel conservation-ledger
 # MCNuX::test_synthetic_packets = yes seeds a fixed, deterministic set of
 # packets at initial time (MCNuX_SeedSyntheticPackets; which set is chosen
 # by synthetic_packet_fixture below), schedules the geodesic push over them
-# in every transport step, and mirrors their state into the
+# in every transport step (unless enable_interactions hands that slot to the
+# episode driver; the push is also scheduled in emission-only runs, without
+# this fixture), and mirrors their state into the
 # MCNuX::mcnux_packet_diag table for golden output. Off by default — the
 # fixture is verification scaffolding, not physics — and STEERABLE=NEVER,
 # because the table's storage and the routines' scheduling are decided from
@@ -222,7 +224,8 @@ BOOLEAN enable_emission "Run the production emission/creation loop each transpor
 # Episode-driver gate of specs/neutrino-matter-interactions.md
 # [MCNX-INT-01/02/03/04/05/06]: MCNuX::enable_interactions = yes schedules
 # MCNuX_EpisodeDriver inside the transport step (the MCNuX_GeodesicPush slot;
-# the plain push is then NOT scheduled — the driver subsumes it), which runs
+# the plain push, otherwise scheduled with test_synthetic_packets or
+# enable_emission, is then NOT scheduled — the driver subsumes it), which runs
 # the per-packet sampling-episode loop: interaction-time draws against
 # cell-exit and step-remainder bounds, elastic scattering at fixed
 # fluid-frame energy through the pinned tetrad transform, absorption
