@@ -7,12 +7,12 @@ MCNuX is a GPU Monte Carlo neutrino transport code implemented as a Cactus thorn
 ## Layout
 
 - `specs/` — the spec corpus: `README.md` (canonical) + 12 coded leaf specs; `specs/tools/validate_specs.sh` is the corpus linter.
-- `MCNuX/` — the production thorn: `interface.ccl`, `param.ccl`, `schedule.ccl`, `configuration.ccl` (`REQUIRES CarpetX WeakLibInterp Loop`), `src/` (source root; flat, shared code is the `mcnux_*.hxx` headers — see Source map), `test/` (the only test location — see Testing).
+- `MCNuX/` — the production thorn: `interface.ccl`, `param.ccl`, `schedule.ccl`, `configuration.ccl` (`REQUIRES CarpetX WeakLibInterp Loop`), `src/` (source root; flat, shared code is the `mcnux_*.hxx` headers — see Source map), `test/` (the only test location: `test.ccl`, 30 parfiles each with a golden dir — see Testing).
 - `TestMCNuX/` — the sibling test thorn (initial-data writers for benchmarks). `INHERITS: ADMBaseX HydroBaseX`, so every parfile activating it must activate both. Its `param.ccl` EXTENDS ADMBaseX/HydroBaseX keyword parameters cross-repo (`"Schwarzschild"`, `"uniform sphere"`, `"equilibration box"`). Ships no `test/` dir ([MCNX-BLD-05]); the parfiles that activate it live under `MCNuX/test/` ([MCNX-BLD-06]) and, for the script gates, `agent_scripts/gates/`.
-- `agent_scripts/` — `build.sh`, `test.sh`, `gate_paramcheck.sh` + `gates/*.par`, `sandbox/` (`setup.sh`, `mcnux.th` pinned ThornList, `README.md`), `ci/` (GitHub Actions helpers, never run locally).
+- `agent_scripts/` — `build.sh`, `test.sh`, `gate_paramcheck.sh` + `gates/*.par` (33 gate parfiles), `sandbox/` (`setup.sh`, `mcnux.th` pinned ThornList, `README.md`), `ci/` (`build.sh`, `download.sh`, `mcnux-fetch.th`: GitHub Actions helpers, never run locally).
 - `.github/workflows/ci.yml` — CI: spec validation, CPU build + harness + paramcheck gate, GPU compile-only builds.
 - `TODO.md` — the durable build plan (written by the plan orchestrator only).
-- `.research/` — transient plan-loop findings; regenerated every plan run.
+- `.research/` — transient plan-loop findings; regenerated every plan run. Untracked (gitignored), like `.ralph/` (loop logs), `.build/` and `.tasks`.
 - Reference checkouts are siblings: `../amrex`, `../warpx`, `../CarpetX`, `../WeakLibInterp` (flesh only inside the sandbox).
 
 ## Source map
