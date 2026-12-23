@@ -181,6 +181,11 @@ namespace detail {
 // A box of valid cells [8, 15] x [0, 7]^2 on the domain [-2, 2] x [-1, 1]^2
 // with dx = 0.25 (the right-hand box of the two-box benchmarks) and one ghost
 // cell: its lower x face is a box face, the other five are domain faces.
+//
+// No NaN case here: a NaN operand is not a constant expression for the device
+// compilers (amdclang++ rejects NaN-producing arithmetic, nvcc any comparison
+// of a NaN), so that case is row 198 of the runtime battery
+// (mcnux_selftest_excursion.cxx).
 constexpr bool excursion_classes_hold() noexcept {
   constexpr ExcursionBound b{{8, 0, 0}, {15, 7, 7}, {1, 1, 1}};
   constexpr double lo[3] = {-2.0, -1.0, -1.0};
@@ -192,13 +197,10 @@ constexpr bool excursion_classes_hold() noexcept {
   constexpr int left[3] = {17, 4, 4};     // two cells past the domain face
   constexpr int left_y[3] = {7, -2, 4};   // within in x, escaped in y
   constexpr int outer[3] = {16, -1, 8};   // first ghost layer, outside
-  constexpr double nan[3] = {std::numeric_limits<double>::quiet_NaN(), 4.0,
-                             4.0};
   constexpr double huge[3] = {12.0, 4.0, 1.0e300};
   const ExcursionCheck c_beyond = classify_cell(b, beyond, lo, hi, dx);
   const ExcursionCheck c_left = classify_cell(b, left, lo, hi, dx);
   const ExcursionCheck c_left_y = classify_cell(b, left_y, lo, hi, dx);
-  const ExcursionCheck c_nan = classify_cell(b, nan, lo, hi, dx);
   const ExcursionCheck c_huge = classify_cell(b, huge, lo, hi, dx);
   return classify_cell(b, inside, lo, hi, dx).within() &&
          classify_cell(b, inside, lo, hi, dx).dir == -1 &&
@@ -207,7 +209,6 @@ constexpr bool excursion_classes_hold() noexcept {
          c_beyond.outcome == Excursion::Violation && c_beyond.dir == 0 &&
          c_left.outcome == Excursion::Escape && c_left.dir == 0 &&
          c_left_y.outcome == Excursion::Escape && c_left_y.dir == 1 &&
-         c_nan.outcome == Excursion::Violation && c_nan.dir == 0 &&
          c_huge.outcome == Excursion::Escape && c_huge.dir == 2;
 }
 
@@ -232,7 +233,7 @@ static_assert(excursion_allowance(1, 0) == 1 && excursion_allowance(3, 0) == 3 &
 static_assert(detail::excursion_classes_hold(),
               "classify_cell: within the bound proceeds (also in the first "
               "ghost layer outside the domain); beyond it an out-of-domain "
-              "cell is an escape and an in-domain cell, or NaN, a violation");
+              "cell is an escape and an in-domain cell a violation");
 
 } // namespace MCNuX
 
