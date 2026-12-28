@@ -15,6 +15,11 @@
 #   (d) a produced file with more columns than its golden (the comparison
 #       stops at the golden's last field: 28-field outputs read green against
 #       23-field goldens).
+# It also owns one audit of the committed data itself, the |z| <= 4 clause of
+# the statistical-reduction audit (specs/verification-suite-design.md
+# "Statistical-reduction audit", realising [MCNX-VER-07]): the harness only
+# compares a z-score against its golden to a tolerance, so nothing else fails
+# when a golden is captured with a row outside the 4 sigma bar.
 #
 # For every <name>.par under the golden root, the golden dir <golden>/<name>/
 # is compared with the produced dir <output>/<name>/ (every MCNuX parfile sets
@@ -33,12 +38,25 @@
 #     whitespace would count it one wider than its rows). The row widths are
 #     compared as a set, so a pure row-count difference is reported once, by
 #     the row check. A file with no header on both sides compares equal.
+#   - a statistical table, i.e. any *.tsv whose basename matches
+#     *stats*_diag*.tsv (in every test, not only the stats-* ones), breaks the
+#     z-score floor on either side, golden or produced (the produced side is
+#     what is judged on a capture run, while the golden dir is still empty):
+#     the last header field does not end in "_z", the file has no data row,
+#     or the last field of a data row is not a plain finite number or exceeds
+#     4 in absolute value (inclusive bound: z = +-4 passes). A test named
+#     stats-* whose golden dir holds *.tsv files but no statistical table
+#     fails too. Tables are selected by file name, never by a "_z" header
+#     suffix (pk_z, rf_z, ... are coordinates), and z is read as committed:
+#     it is not recomputed from the estimate/expected/sigma columns, so the
+#     zero-filled iteration-0 rows (sigma = 0, z = 0) pass.
 # Files are matched by path relative to the test dir, recursing into
 # subdirectories. Only *.tsv counts (performance.yaml and the like are
 # ignored). A data row is a line that is neither blank nor a comment, by the
 # harness's own rule ^\s*(["#].*)?$. File sets, row counts and column counts
 # are compared, never bytes: byte equality is the harness's job, and some
-# goldens are shared captures of another run.
+# goldens are shared captures of another run. The only values read are the
+# z column of the statistical tables.
 #
 # Capture switch: MCNX_TEST_CAPTURE=yes (only the literal "yes"; never set in
 # CI) permits the deliberate capture step of a new test, i.e. a golden dir
@@ -59,7 +77,9 @@
 # Limits: an output absent from BOTH the golden dir and the produced dir (one
 # dropped from the parfile before its first capture) cannot be detected here;
 # nor can a renamed or reordered column at equal width (header names are not
-# compared).
+# compared). The z-score floor covers only the |z| <= 4 clause: that every
+# 4 sigma check of the corpus appears in exactly one stats-* golden is not
+# checked, nor is z = 0 on the exact-closure rows.
 #
 # Prints one summary line in every mode:
 #   - golden floor: <t> tests, <f> files, <r> rows, <e> capture-exempt
@@ -219,10 +239,91 @@ check_column_floor() { # <name> <golden dir> <output dir>
   [ ${#violations[@]} -eq "$before" ]
 }
 
+# Relative paths of the statistical tables under a directory (the *.tsv whose
+# basename matches *stats*_diag*.tsv), sorted, one per line
+stats_set() { # <dir>
+  local f
+  while IFS= read -r f; do
+    [ -n "$f" ] || continue
+    case "${f##*/}" in
+      *stats*_diag*.tsv) printf '%s\n' "$f" ;;
+    esac
+  done <<< "$(tsv_set "$1")"
+}
+
+# Z-score violations of one statistical table, one cause per line (nothing
+# when the file is clean). Line classes as in column_widths. The last field of
+# a data row is z; it is matched as text against a plain finite number before
+# any numeric use, because awk's reading of "nan"/"inf" is not portable and
+# "nan > 4" is false. The bound is inclusive, as stats_sigma_bound and
+# zscore() in MCNuX/src/mcnux_stats.hxx (|estimate - expected| <= 4 sigma);
+# this script cannot include that header, so the 4 is restated here.
+zscore_causes() { # <file> <side: golden|produced> <relative path>
+  awk -F'\t' -v side="$2" -v rel="$3" '
+    BEGIN { bound = 4; nhead = 0; ndata = 0; tag = "[MCNX-VER-07] " side " " rel }
+    /^[[:space:]]*$/ || /^[[:space:]]*"/ { next }
+    /^[[:space:]]*#/ {
+      nhead++
+      if ($NF !~ /_z$/)
+        print tag ": line " NR ": last header field \"" $NF "\" does not end in _z, the z column is not last"
+      next
+    }
+    {
+      ndata++
+      z = $NF
+      if (z !~ /^[+-]?([0-9]+\.?[0-9]*|\.[0-9]+)([eE][+-]?[0-9]+)?$/) {
+        print tag ": line " NR " (row i=" $3 "): z \"" z "\" is not a finite number"
+        next
+      }
+      a = z + 0
+      if (a < 0) a = -a
+      if (a > bound)
+        print tag ": line " NR " (row i=" $3 "): |z| > " bound ", z = " z
+    }
+    END {
+      if (nhead == 0) print tag ": no header line, the z column cannot be identified"
+      if (ndata == 0) print tag ": statistical table has no data row"
+    }
+  ' "$1"
+}
+
+# The z-score floor ([MCNX-VER-07], the |z| <= 4 clause of the
+# statistical-reduction audit): every statistical table of the golden dir and
+# of the produced dir is audited by zscore_causes, and a stats-* test whose
+# golden dir holds *.tsv files must hold at least one statistical table.
+# Missing dirs and the golden dir without any *.tsv stay with
+# check_file_row_floor (so the capture exemption is untouched); nfiles and
+# nrows are not touched. Returns 0 when the test is clean.
+check_zscore_floor() { # <name> <golden dir> <output dir>
+  local name="$1" gdir="$2" odir="$3"
+  local before=${#violations[@]}
+  local side dir sset f causes c
+
+  for side in golden produced; do
+    if [ "$side" = "golden" ]; then dir="$gdir"; else dir="$odir"; fi
+    [ -d "$dir" ] || continue
+    sset="$(stats_set "$dir")"
+    if [ "$side" = "golden" ] && [ -z "$sset" ] && [ -n "$(tsv_set "$dir")" ]; then
+      case "$name" in
+        stats-*) violation "$name" "[MCNX-VER-07] golden dir of a stats-* test holds no statistical table (*stats*_diag*.tsv), the z-score audit is vacuous: $dir" ;;
+      esac
+    fi
+    while IFS= read -r f; do
+      [ -n "$f" ] || continue
+      causes="$(zscore_causes "$dir/$f" "$side" "$f")"
+      while IFS= read -r c; do
+        [ -n "$c" ] || continue
+        violation "$name" "$c"
+      done <<< "$causes"
+    done <<< "$sset"
+  done
+
+  [ ${#violations[@]} -eq "$before" ]
+}
+
 # The per-test checks, each called as <check> <name> <golden dir> <output dir>
-# and returning 0 on pass. A later per-test audit registers here (X01: the
-# |z| <= 4 audit of the stats-* goldens).
-per_test_checks=(check_file_row_floor check_column_floor)
+# and returning 0 on pass.
+per_test_checks=(check_file_row_floor check_column_floor check_zscore_floor)
 
 if [ ! -d "$golden_root" ]; then
   echo "✗ golden floor: golden root missing: $golden_root" >&2
@@ -257,7 +358,7 @@ echo "- golden floor: $ntests tests, $nfiles files, $nrows rows, $nexempt captur
 
 nv=${#violations[@]}
 if [ "$nv" -gt 0 ]; then
-  echo "✗ test: golden floor not met — $nv violation(s) ([MCNX-VER-01])" >&2
+  echo "✗ test: golden floor not met — $nv violation(s) ([MCNX-VER-01]; z-score causes cite [MCNX-VER-07])" >&2
   i=0
   for v in "${violations[@]}"; do
     [ "$i" -ge 20 ] && break

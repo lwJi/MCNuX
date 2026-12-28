@@ -20,7 +20,9 @@
 #     produced and golden *.tsv sets must be equal and each file must have the
 #     same number of data rows and the same column count (header fields and
 #     data-row fields, TAB-separated) on both sides; a golden dir without any
-#     *.tsv fails.
+#     *.tsv fails. The same script audits the statistical tables
+#     (*stats*_diag*.tsv, golden and produced): the z column is last, finite
+#     and within |z| <= 4 in every row ([MCNX-VER-07]).
 #     MCNX_TEST_CAPTURE=yes (literal "yes", never set in CI) permits exactly
 #     that empty golden dir, for the deliberate capture step of a new test,
 #     and nothing else.
