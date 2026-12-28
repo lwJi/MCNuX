@@ -122,8 +122,15 @@ CCTK_REAL mcnux_emission_diag TYPE=ARRAY DIM=1 SIZE=8 DISTRIB=CONSTANT TAGS='che
 # four inputs of the episode competition in coordinate time — the step
 # remainder at episode start, the cell-exit bound, the sampled scattering and
 # absorption times (-2 for a time that never fires; the log never holds inf).
-# On a diffusion row those four and the two residual columns are that
-# episode's own payload. SIZE is the per-step row
+# A diffusion row (kind 6, one per diffusion episode of
+# specs/trapped-regime-treatment.md [MCNX-TRP-06], five draws k = 0..4 at one
+# e) reuses columns without widening: evl_dt is the step remainder the
+# episode consumed, position and direction are those after the two legs and
+# of the redrawn outgoing momentum, the residual columns are that momentum's
+# elasticity and null residuals, and the four competition columns hold, in
+# order, the advection-leg duration, the free-streaming-leg duration (the two
+# sum to evl_dt exactly), the free-streaming fraction f_free in [0, 1] (-3 on
+# the no-scatter atom) and cos theta_2. SIZE is the per-step row
 # budget: a step with more episodes is a hard CCTK_VERROR, never a silent
 # truncation. Storage is parameter-gated (schedule.ccl); not checkpointed.
 

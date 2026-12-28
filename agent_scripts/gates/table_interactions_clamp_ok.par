@@ -36,6 +36,12 @@ MCNuX::test_clamp_diag = yes
 MCNuX::test_synthetic_packets = yes
 MCNuX::synthetic_packet_fixture = "minkowski"
 
+# Diffusion-regime entry off ([MCNX-TRP-06], MCNuX::tau_diff): this run
+# predates the diffusion episode and is a pin of the discrete episode loop,
+# but its scattering depth kappa_s Dt_rem can exceed the default threshold 3.
+# No step reaches 1e30, so every scattering is followed by a sampling episode.
+MCNuX::tau_diff = 1.0e30
+
 # Flat background and a uniform at-rest fluid, inside the table axes.
 ADMBaseX::initial_data = "Cartesian Minkowski"
 ADMBaseX::initial_lapse = "one"

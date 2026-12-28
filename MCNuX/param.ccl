@@ -292,6 +292,27 @@ CCTK_REAL trp_alpha_fixed "Fixed-alpha override of the [MCNX-TRP-04] selection r
   (0:1] :: "fixed retained-fraction alpha (2021 convention, [MCNX-TRP-03])"
 } -1.0
 
+# The diffusion-regime threshold tau_diff of
+# specs/trapped-regime-treatment.md [MCNX-TRP-06] (:82, :183-217): after every
+# performed scattering event the episode loop (EpisodeAdvance,
+# mcnux_advance.hxx) evaluates
+#   kappa_s' Dt'_rem > tau_diff ,   Dt'_rem = Dt_rem / u^t
+# in the scattering cell, with kappa_s' the ACTIVE scattering opacity (the
+# relabeled value when trapped_scheme = "relabeled") in code units and Dt_rem
+# the coordinate time left in the packet's step; when it holds, the step is
+# finished by exactly one diffusion episode. Applies under BOTH schemes and
+# both coefficient sources. Default 3 (the spec's value). The (0:* range
+# clause IS the refusal of a non-positive threshold (Cactus enforces
+# parameter ranges at parse time; the trp_alpha_fixed precedent above). A
+# benchmark that must stay in the discrete loop whatever its optical depth
+# pins a threshold no step can reach (e.g. 1.0e30). STEERABLE=NEVER: read
+# once per step by the two passes that run the episode loop.
+
+CCTK_REAL tau_diff "Diffusion-regime threshold on the scattering optical depth kappa_s' Dt'_rem of the step remainder (specs/trapped-regime-treatment.md [MCNX-TRP-06])" STEERABLE=NEVER
+{
+  (0:* :: "positive threshold; the spec default is 3"
+} 3.0
+
 # Per-cell check of the selection rule (the `trp-alpha-select` benchmark):
 # writes MCNuX::mcnux_trp_alpha_diag (interface.ccl) every step. Needs
 # trapped_scheme = "relabeled" without a fixed alpha (MCNuX_ParamCheck).

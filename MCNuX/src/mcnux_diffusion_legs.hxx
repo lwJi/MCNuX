@@ -19,8 +19,10 @@
 // takes the n_f returned here and the momentum the packet entered the
 // episode with — not the p this operator leaves behind), the draw map
 // ([MCNX-TRP-07], diffusion_uniforms of mcnux_interactions.hxx), or any call
-// site. Nothing in the episode loop
-// calls diffusion_legs() yet. It draws no random number and owns no event
+// site: the one production caller is the diffusion episode of EpisodeAdvance
+// (mcnux_advance.hxx, [MCNX-TRP-06]), which passes the scattering cell's
+// pinned u^mu, tetrad and metric and the coordinate remainder of the step.
+// It draws no random number and owns no event
 // counter: f_free, the atom flag and the two direction draws are arguments
 // (f_free and `atom` rather than the draw P, so that a caller — and the
 // self-test — can force r_d = 0).
@@ -29,13 +31,27 @@
 // f_free Dt_rem, and they must sum to exactly Dt_rem. Formed naively,
 // (1 - f) dt + f dt does not sum to dt in binary64. Here
 //   atom:       t_adv = 0 (literal), t_free = dt
-//   otherwise:  t_adv = dt - f dt,   t_free = dt - t_adv
-// With a = fl(f dt) in [0, dt]: if a >= dt/2 the first subtraction is exact
-// (Sterbenz) and the second returns a; if a < dt/2 then t_adv >= dt/2 and the
-// second subtraction is exact. Either way t_adv + t_free == dt bitwise and
-// both are in [0, dt], for every 0 <= f_free <= 1 and finite dt >= 0. The
-// price: t_free is not fl(f_free dt) but may differ from it by up to half an
-// ulp of dt (ABSOLUTE, not relative to t_free) — so an f_free with
+//   otherwise:  t0 = dt - f dt,   t_free = dt - t0,   t_adv = dt - t_free
+// t0 is ANY rounding of dt - f dt that lies in [0, dt]. If t0 >= dt/2 the
+// second subtraction is exact (Sterbenz), so t_free = dt - t0 and the third
+// returns t0. If t0 < dt/2 then t_free = fl(dt - t0) >= dt/2 and the third
+// subtraction is exact (Sterbenz), so t_adv = dt - t_free exactly. Either way
+// t_adv + t_free == dt bitwise and both are in [0, dt], for every
+// 0 <= f_free <= 1 and finite dt >= 0.
+//
+// The third statement is what makes this hold on the production build. The
+// two-statement form (t_adv = t0) is exact only if the product f dt is
+// rounded BEFORE the subtraction; the build compiles with -ffp-contract=fast,
+// which fuses "dt - f dt" into one FMA, and then t0 < dt/2 with an inexact
+// t_free gives t_adv + t_free one ulp off dt (met in the first runs of the
+// diffusion episode; the event-log audit's leg rule caught it). With the
+// product rounded first the third statement returns t0 unchanged, so the
+// unfused (constexpr) evaluation is what it always was; with the FMA it
+// repairs the last bit of t_adv. No statement after the first contains a
+// product, so nothing else can be fused.
+//
+// The price: t_free is not fl(f_free dt) but may differ from it by up to half
+// an ulp of dt (ABSOLUTE, not relative to t_free) — so an f_free with
 // f_free dt below half an ulp of dt gives t_free == 0 and no free leg. The
 // branch is on the `atom` flag, never on f_free == 1 (the mcnux_diffusion.hxx
 // rule); a continuous-branch f_free == 1 gives t_adv = dt - dt = 0 through
@@ -114,8 +130,9 @@ constexpr DiffusionTimeSplit diffusion_time_split(double f_free, bool atom,
                                                   double dt_rem) noexcept {
   if (atom)
     return {0.0, dt_rem};
-  const double t_adv = dt_rem - f_free * dt_rem;
-  return {t_adv, dt_rem - t_adv};
+  const double t0 = dt_rem - f_free * dt_rem; // may be one fused operation
+  const double t_free = dt_rem - t0;
+  return {dt_rem - t_free, t_free};
 }
 
 // What the two legs did.

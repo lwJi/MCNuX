@@ -46,10 +46,13 @@
 // explicitly deferred open question (spec :450-455). The fixed-alpha
 // override of [MCNX-TRP-05] (TrpParams::alpha_fixed below) may replace the
 // rule for verification runs. Out of scope here (later tasks): the alpha ->
-// 1 bitwise-limit benchmark itself ([MCNX-TRP-05]) and the diffusion scheme
-// ([MCNX-TRP-06], [MCNX-TRP-07], [MCNX-TRP-09]); its displacement law
-// [MCNX-TRP-08] and the pure math of its correlated-momentum law
-// [MCNX-TRP-10] live in mcnux_diffusion.hxx. The alpha in (0, 1] range is
+// 1 bitwise-limit benchmark itself ([MCNX-TRP-05]). Of the diffusion scheme this
+// header owns only the [MCNX-TRP-06] regime decision (diffusion_criterion
+// below, constexpr); its displacement law [MCNX-TRP-08] and correlated-
+// momentum law [MCNX-TRP-10] live in mcnux_diffusion.hxx, its position legs
+// [MCNX-TRP-09] in mcnux_diffusion_legs.hxx, its draw map [MCNX-TRP-07] in
+// mcnux_interactions.hxx and the episode itself in EpisodeAdvance
+// (mcnux_advance.hxx). The alpha in (0, 1] range is
 // the corpus's recorded
 // assumption (trapped-regime-treatment.md, "Open questions"); enforcement is
 // the param.ccl range clause's job, not this pure map's.
@@ -115,6 +118,30 @@ constexpr double effective_alpha(const TrpParams &trp, double kappa_a_code,
                                  double dt_c) noexcept {
   return (trp.alpha_fixed > 0.0) ? trp.alpha_fixed
                                  : alpha_select(kappa_a_code, dt_c, trp.xi);
+}
+
+// The [MCNX-TRP-06] diffusion-regime decision
+// (specs/trapped-regime-treatment.md:183-217):
+//
+//   kappa_s' Dt'_rem > tau_diff ,        Dt'_rem = Dt_rem / u^t
+//
+// kappa_s_active is the ACTIVE scattering opacity of the scattering cell at
+// the packet's fluid-frame energy (relabeled when the relabeling is selected,
+// otherwise the unprimed kappa_s), in code units; dt_rem the coordinate time
+// left in the packet's step after the scattering; ut the fluid's u^t in that
+// cell. The fluid-frame remainder is the spec's Dt_rem/u^t, deliberately NOT
+// the p^t/nu conversion of interaction_time (mcnux_interactions.hxx). The
+// comparison is strict: an optical depth equal to the threshold stays in the
+// discrete loop, and so does dt_rem = 0 for every positive threshold. No draw
+// is consumed. The same primed remainder feeds diffusion_displacement
+// (mcnux_diffusion.hxx), so it has its own function.
+constexpr double diffusion_fluid_remainder(double dt_rem, double ut) noexcept {
+  return dt_rem / ut;
+}
+
+constexpr bool diffusion_criterion(double kappa_s_active, double dt_rem,
+                                   double ut, double tau_diff) noexcept {
+  return kappa_s_active * diffusion_fluid_remainder(dt_rem, ut) > tau_diff;
 }
 
 // ---------------------------------------------------------------------------
@@ -231,6 +258,38 @@ static_assert(effective_alpha(TrpParams{true, 1.0, 0.5}, 16.0, 0.5) == 0.5 &&
                       0.125,
               "[MCNX-TRP-04] effective_alpha must return the fixed override "
               "when set and the selection rule otherwise");
+
+// ---------------------------------------------------------------------------
+// [MCNX-TRP-06] diffusion criterion fixtures (exactly representable numbers).
+// ---------------------------------------------------------------------------
+
+static_assert(diffusion_fluid_remainder(0.5, 2.0) == 0.25 &&
+                  diffusion_fluid_remainder(0.5, 1.0) == 0.5 &&
+                  diffusion_fluid_remainder(0.0, 2.0) == 0.0,
+              "[MCNX-TRP-06] Dt'_rem = Dt_rem / u^t");
+static_assert(diffusion_criterion(8.0, 0.5, 1.0, 3.0) &&
+                  !diffusion_criterion(4.0, 0.5, 1.0, 3.0) &&
+                  diffusion_criterion(8.0, 0.5, 1.0, 3.75) &&
+                  !diffusion_criterion(8.0, 0.5, 1.0, 4.25),
+              "[MCNX-TRP-06] the regime decision is kappa_s' Dt'_rem > "
+              "tau_diff, on either side of the threshold");
+static_assert(!diffusion_criterion(8.0, 0.5, 1.0, 4.0) &&
+                  !diffusion_criterion(6.0, 0.5, 1.0, 3.0) &&
+                  diffusion_criterion(8.0, 0.5, 1.0, 3.9999999999999996),
+              "[MCNX-TRP-06] the comparison is strict: an optical depth equal "
+              "to the threshold does not enter the diffusion regime");
+static_assert(!diffusion_criterion(1.0e300, 0.0, 1.0, 3.0) &&
+                  !diffusion_criterion(1.0e300, 0.0, 1.0, 1.0e-300) &&
+                  !diffusion_criterion(0.0, 0.5, 1.0, 1.0e-300),
+              "[MCNX-TRP-06] a packet with no time left in its step, or in a "
+              "cell without scattering, never enters the diffusion regime");
+// The only evidence for the 1/u^t form (every benchmark fluid is at rest):
+// kappa_s' Dt_rem = 4 exceeds tau_diff = 3, kappa_s' Dt_rem/u^t = 2 does not.
+static_assert(!diffusion_criterion(8.0, 0.5, 2.0, 3.0) &&
+                  8.0 * 0.5 > 3.0 && diffusion_criterion(8.0, 0.5, 2.0, 1.75) &&
+                  diffusion_criterion(16.0, 0.5, 2.0, 3.0),
+              "[MCNX-TRP-06] the decision is taken on the FLUID-FRAME "
+              "remainder Dt_rem/u^t, not on the coordinate remainder");
 
 // Device-capturable layout of the parameter bundle (the
 // AnalyticOpacityParams precedent).

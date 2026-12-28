@@ -131,6 +131,14 @@ void fold_episode_audit(const amrex::Gpu::DeviceVector<double> &audit_dev,
              who, long(a[11]), long(a[10]), long(a[13]), long(a[12]),
              max_episodes_per_step);
 
+  // Separate line, and only when there is something to report: the line
+  // above is read back by agent_scripts/gate_paramcheck.sh.
+  if (a[16] != 0.0)
+    CCTK_VINFO("MCNuX diffusion %s: %ld of the %ld episodes are diffusion "
+               "episodes, each finishing its packet's step after a "
+               "performed scattering ([MCNX-TRP-06])",
+               who, long(a[16]), long(a[11]));
+
   if (a[14] != 0.0)
     CCTK_VERROR("MCNuX episode %s: %ld table evaluations returned a "
                 "coefficient that is not finite ([MCNX-INT-05])",
@@ -162,6 +170,8 @@ extern "C" void MCNuX_EpisodeDriver(CCTK_ARGUMENTS) {
   const CoefficientSource src = selected_coefficient_source();
   const AnalyticOpacityParams ap = analytic_params_from_parameters();
   const TrpParams trp = trp_params_from_parameters();
+  // Diffusion-regime threshold ([MCNX-TRP-06]), read once per step.
+  const double diff_tau = tau_diff;
 
   // With the table source, the run's resident tables, counting range clamps
   // into one buffer for the whole step ([MCNX-GPU-09], [MCNX-GPU-11]). With
@@ -263,8 +273,8 @@ extern "C" void MCNuX_EpisodeDriver(CCTK_ARGUMENTS) {
     // step.
     const EpisodeAdvance advance{mgather,  fgather, views,     src,
                                  ap,       trp,     table_eval, S,
-                                 dV,       dt_step, trp_dt_c,  audit_ptr,
-                                 esc_ptr,  sb_ptr,  ev_sink,
+                                 dV,       dt_step, trp_dt_c,  diff_tau,
+                                 audit_ptr, esc_ptr, sb_ptr,   ev_sink,
                                  excursion.bound(level, pti.validbox()),
                                  excursion.counts()};
     amrex::ParallelFor(np, [=] AMREX_GPU_DEVICE(long ip) noexcept {

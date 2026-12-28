@@ -47,6 +47,12 @@ MCNuX::opacity_source = "analytic"
 MCNuX::kappa_a0[0] = 4.0e-4
 MCNuX::kappa_s0[1] = 4.0e-4
 
+# Diffusion-regime entry off ([MCNX-TRP-06], MCNuX::tau_diff): this run
+# predates the diffusion episode and is a pin of the discrete episode loop,
+# but its scattering depth kappa_s Dt_rem can exceed the default threshold 3.
+# No step reaches 1e30, so every scattering is followed by a sampling episode.
+MCNuX::tau_diff = 1.0e30
+
 # Flat background.
 ADMBaseX::initial_data = "Cartesian Minkowski"
 ADMBaseX::initial_lapse = "one"

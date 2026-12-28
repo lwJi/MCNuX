@@ -20,14 +20,22 @@
 // logged key and compares bitwise. That proves which (q, e, k) each consumed
 // value belongs to, that e advances by exactly 1 per episode, and that the
 // direction pair appears on scattering episodes only. A draw made somewhere
-// OUTSIDE the two wrapper call sites of EpisodeAdvance (episode_uniforms,
-// scatter_uniforms) would not appear in any row; that stays an inspection
-// item.
+// OUTSIDE the three wrapper call sites of EpisodeAdvance (episode_uniforms,
+// scatter_uniforms, diffusion_uniforms) would not appear in any row; that
+// stays an inspection item.
 //
 // The row has five uniform slots (k = 0..4). A discrete episode fills two
 // (four if it ends in scattering); the diffusion episode of [MCNX-TRP-07]
-// fills all five and has its own row kind. No production code emits a
-// diffusion row yet; the schema and the per-row audit are ready for it.
+// fills all five and has its own row kind (event_kind_diffusion), appended by
+// EpisodeAdvance where the criterion of [MCNX-TRP-06] holds after a performed
+// scattering. A diffusion row is NOT a sampling episode: it has no
+// competition, so its four competition slots carry the episode's own payload
+// (the two leg durations of [MCNX-TRP-09], f_free of [MCNX-TRP-08] or the
+// atom sentinel, cos theta_2 of [MCNX-TRP-10]), its dt column is the whole
+// step remainder it consumed, and its residual columns are the elasticity and
+// null residuals of the redrawn outgoing momentum. It is appended on every
+// path of the episode, including one whose legs left the domain (no separate
+// escape row follows it).
 //
 // A discrete row also carries the four inputs of the [MCNX-INT-02]
 // competition it resolved (dt_rem at episode start, the inflated cell-exit
@@ -72,14 +80,18 @@
 //    covers the tie -> scatter rule and the zero-opacity channels. An escape
 //    row may hold any winner (the domain exit overrides it) but its dt is
 //    still the competition's. Diffusion rows are skipped: their four slots
-//    are payload.
+//    are payload, held against the diffusion rules instead (causal cap, leg
+//    split, atom identity, angle range; codes 10..13).
 //  * per cell-exit row (event_face_check): the post-episode position lies on
 //    a cell face of the level grid, on at least one axis, within the
 //    documented exit inflation cell_exit_inflate plus a few ulps of the
 //    domain scale.
 //  * per packet (event_sequence_violation): besides the draw-map sequence
-//    rules, a packet's step ends with a step-end, absorb or escape row, OR
-//    the packet logs no later row.
+//    rules, a packet's step ends with a step-end, absorb, escape or
+//    diffusion row, OR the packet logs no later row. A diffusion row ends the
+//    step ([MCNX-TRP-06]: at most one diffusion episode per (packet, step),
+//    no sampling episode after it), directly follows a scatter row of the
+//    same step, and consumes exactly the remainder that scatter left.
 // Scope limits of that audit, by construction:
 //  (a) The face rule assumes the frozen episode-start coordinate velocity is
 //      exact over the segment, i.e. a metric constant along it: dt_exit is
@@ -99,6 +111,7 @@
 //
 // Free of cctk.h and CarpetX includes.
 
+#include "mcnux_diffusion_legs.hxx" // diffusion_time_split
 #include "mcnux_interactions.hxx"
 
 #include <AMReX_GpuAtomic.H>
@@ -150,14 +163,25 @@ inline constexpr int ev_col_res_null = 19; // scatter: null-closure residual
 inline constexpr int ev_col_u4 = 20;      // k = 4: -1 on discrete rows / phi_2
 // The inputs of the [MCNX-INT-02] competition of a discrete row, coordinate
 // time in code units, stored through event_time_encode. On a diffusion row
-// these four slots and the two residual slots are kind-specific payload,
-// assigned by the diffusion-episode writer; the audit below leaves them
-// unconstrained there.
+// these four slots are the episode's own payload (the ev_col_dif_* aliases
+// below), written through make_diffusion_row.
 inline constexpr int ev_col_dt_rem = 21;  // step remainder at EPISODE START
 inline constexpr int ev_col_dt_exit = 22; // inflated cell-exit bound
 inline constexpr int ev_col_dt_s = 23;    // sampled scattering time
 inline constexpr int ev_col_dt_a = 24;    // sampled absorption time
 inline constexpr int event_row_width = 25;
+
+// The same four slots on a diffusion row (no new column: the row stays 25
+// wide). Its ev_col_dt is the coordinate step remainder Dt_rem the episode
+// consumed, ev_col_x.. the position after the two legs, ev_col_dx.. the
+// redrawn outgoing p_i / p^t, and the residual columns those of that
+// momentum.
+inline constexpr int ev_col_dif_t_adv = ev_col_dt_rem;   // advection leg
+inline constexpr int ev_col_dif_t_free = ev_col_dt_exit; // free-streaming leg
+// f_free = r_d / Dt'_rem in [0, 1] on the continuous branch, or
+// event_diffusion_atom on the no-scatter atom
+inline constexpr int ev_col_dif_f_free = ev_col_dt_s;
+inline constexpr int ev_col_dif_cos_theta2 = ev_col_dt_a; // n_out . n_f
 
 // The value of an undrawn uniform slot. Outside [0, 1), so it can never be
 // mistaken for a draw.
@@ -169,6 +193,13 @@ inline constexpr double event_undrawn = -1.0;
 // deliberately not event_undrawn. The encode is a single comparison, so it
 // has no NaN-producing path.
 inline constexpr double event_dt_never = -2.0;
+
+// The f_free slot of a diffusion row that took the no-scatter atom of
+// [MCNX-TRP-08] (where f_free is 1 by rule). The continuous branch can also
+// return f_free == 1 through its clamp, so the atom is a value of its own:
+// negative, hence never an f_free, and neither event_undrawn nor
+// event_dt_never.
+inline constexpr double event_diffusion_atom = -3.0;
 
 AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE constexpr double
 event_time_encode(const double dt) noexcept {
@@ -264,6 +295,30 @@ make_event_row(const std::uint64_t q, const std::uint32_t e, const int kind,
   return r;
 }
 
+// Build the row of a diffusion episode ([MCNX-TRP-06], [MCNX-TRP-07]). The
+// five uniforms are those diffusion_uniforms returned at e, in k order;
+// dt_rem is the coordinate remainder the episode consumed; x the position
+// after the legs; p_dir and pt the redrawn outgoing momentum; t_adv and
+// t_free the two leg durations; f_free and atom those of
+// diffusion_displacement; cos_theta2 that of diffusion_momentum_exchange.
+// Every value is finite by construction, so the encode of make_event_row
+// passes each through unchanged.
+AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE constexpr EventRow
+make_diffusion_row(const std::uint64_t q, const std::uint32_t e,
+                   const double P, const double u1, const double u2,
+                   const double r, const double u_phi, const int species,
+                   const double w, const double nu_MeV, const double dt_rem,
+                   const double x[3], const double p_dir[3], const double pt,
+                   const double res_nu, const double res_null,
+                   const double t_adv, const double t_free,
+                   const double f_free, const bool atom,
+                   const double cos_theta2) noexcept {
+  return make_event_row(q, e, event_kind_diffusion, P, u1, u2, r, u_phi,
+                        species, w, nu_MeV, dt_rem, x, p_dir, pt, res_nu,
+                        res_null, t_adv, t_free,
+                        atom ? event_diffusion_atom : f_free, cos_theta2);
+}
+
 // The row kind compete_episode's outcome corresponds to.
 constexpr int event_kind_of(const EpisodeEnd end) noexcept {
   return end == EpisodeEnd::Scatter    ? event_kind_scatter
@@ -292,7 +347,8 @@ constexpr bool event_row_recomputes(const EventRow &r) noexcept {
 // for a discrete row, the [MCNX-INT-02] competition recomputed from its four
 // kinematic columns. Returns 0 for a conforming row, otherwise the code of
 // the first violated rule. The codes are append-only, and the competition
-// rule is tested last, so codes 1..8 keep precedence.
+// rule is tested last, so codes 1..8 keep precedence. A diffusion row is
+// held against codes 1..3, 8, 7 and then 10..13, in that order.
 inline constexpr int event_row_ok = 0;
 inline constexpr int event_row_bad_key = 1;      // q or e not a valid key
 inline constexpr int event_row_bad_kind = 2;     // unknown kind code
@@ -304,6 +360,16 @@ inline constexpr int event_row_bad_residual = 7; // above the 1e-14 bound
 inline constexpr int event_row_bad_diffusion = 8; // u0..u4 != u(S,q,e,0..4)
 // kind or dt is not compete_episode(dt_s, dt_a, dt_exit, dt_rem) as logged
 inline constexpr int event_row_bad_competition = 9;
+// Diffusion rows only. [MCNX-TRP-08] causal cap: r_d = f_free Dt'_rem, so
+// r_d <= Dt'_rem is f_free in [0, 1] (or the atom, where r_d = Dt'_rem).
+inline constexpr int event_row_bad_diffusion_cap = 10;
+// [MCNX-TRP-10] atom identity: cos theta_2 = 1 exactly, no advection leg.
+inline constexpr int event_row_bad_diffusion_atom = 11;
+// [MCNX-TRP-09]: the remainder is positive, both legs are >= 0, sum to it
+// bitwise and are diffusion_time_split(f_free, atom, dt) bitwise.
+inline constexpr int event_row_bad_diffusion_legs = 12;
+// cos theta_2 outside [-1, 1].
+inline constexpr int event_row_bad_diffusion_angle = 13;
 
 constexpr int event_row_violation(const std::uint64_t S,
                                   const EventRow &r) noexcept {
@@ -333,8 +399,7 @@ constexpr int event_row_violation(const std::uint64_t S,
   if (diffusion) {
     // diffusion_uniforms owns the counter step and takes it as an int: it
     // increments its argument and draws at the new value, so it is handed
-    // e - 1. Its payload slots (kinematic and residual columns) are not
-    // constrained here.
+    // e - 1.
     if (!(ed <= 2147483647.0))
       return event_row_bad_key;
     int c = int(e) - 1;
@@ -343,6 +408,35 @@ constexpr int event_row_violation(const std::uint64_t S,
         r.v[ev_col_u2] != du.u2 || r.v[ev_col_u3] != du.r ||
         r.v[ev_col_u4] != du.u_phi)
       return event_row_bad_diffusion;
+    // The redrawn outgoing momentum is elastic and null against the pinned
+    // scattering-cell kinematics, to the bound of a discrete scattering.
+    if (!(r.v[ev_col_res_nu] >= 0.0) ||
+        !(r.v[ev_col_res_nu] <= event_residual_bound) ||
+        !(r.v[ev_col_res_null] >= 0.0) ||
+        !(r.v[ev_col_res_null] <= event_residual_bound))
+      return event_row_bad_residual;
+    // Causal cap.
+    const double fd = r.v[ev_col_dif_f_free];
+    const bool atom = fd == event_diffusion_atom;
+    if (!atom && (!(fd >= 0.0) || !(fd <= 1.0)))
+      return event_row_bad_diffusion_cap;
+    // Atom identity.
+    const double t_adv = r.v[ev_col_dif_t_adv];
+    const double t_free = r.v[ev_col_dif_t_free];
+    const double ct = r.v[ev_col_dif_cos_theta2];
+    if (atom && (ct != 1.0 || t_adv != 0.0))
+      return event_row_bad_diffusion_atom;
+    // The two legs: the one split of the kernel, recomputed from the row.
+    const double dt = r.v[ev_col_dt];
+    if (!(dt > 0.0) || !(dt <= std::numeric_limits<double>::max()) ||
+        !(t_adv >= 0.0) || !(t_free >= 0.0) || t_adv + t_free != dt)
+      return event_row_bad_diffusion_legs;
+    const DiffusionTimeSplit split =
+        diffusion_time_split(atom ? 1.0 : fd, atom, dt);
+    if (t_adv != split.t_adv || t_free != split.t_free)
+      return event_row_bad_diffusion_legs;
+    if (!(ct >= -1.0) || !(ct <= 1.0))
+      return event_row_bad_diffusion_angle;
     return event_row_ok;
   }
 
@@ -468,26 +562,39 @@ struct PacketTrace {
   int step_end_iter; // iteration of the last step-end row, or -1
   int prev_kind;     // kind of the previous row
   int prev_iter;     // iteration of the previous row
+  // Step remainder the previous row left: its logged dt_rem - dt, the very
+  // subtraction the kernel makes (0 after a diffusion row, which consumes
+  // the whole remainder).
+  double prev_rem;
 };
 
-inline constexpr PacketTrace packet_trace_empty{false, 0u,  0.0, 0.0,
-                                                false, -1, 0,   -1};
+inline constexpr PacketTrace packet_trace_empty{false, 0u, 0.0, 0.0, false,
+                                                -1,    0,  -1,  0.0};
 
 // Codes of the first violated sequence rule, append-only. The rules are
 // tested in this order.
 inline constexpr int event_seq_ok = 0;
 inline constexpr int event_seq_first_e = 1;       // first episode is not e = 1
 inline constexpr int event_seq_after_removal = 2; // row after absorb / escape
-inline constexpr int event_seq_after_step_end = 3; // row after step end, same step
+// row after a step-end or diffusion row of the same step
+inline constexpr int event_seq_after_step_end = 3;
 inline constexpr int event_seq_e_gap = 4;         // e did not advance by 1
 inline constexpr int event_seq_changed = 5;       // weight or species changed
 // The previous row left the packet mid-step (scatter or cell exit), yet this
 // row belongs to a later step: the earlier step never ended. A packet's step
-// ends with a step-end, absorb or escape row, OR the packet logs no later
-// row (the row-less exits remove the packet or are fatal). Not applied when
-// either row is a diffusion row: whether a diffusion row ends its packet's
-// step is the rule of the diffusion episode's own task.
+// ends with a step-end, absorb, escape or diffusion row, OR the packet logs
+// no later row (the row-less exits remove the packet or are fatal).
 inline constexpr int event_seq_no_terminator = 6;
+// [MCNX-TRP-06] a diffusion row whose previous row of the same packet is not
+// a scatter row of the same step: the diffusion episode is entered only
+// after a performed scattering, as the packet's next episode. Also returned
+// for a packet whose first row is a diffusion row with e = 1 (a wrong first
+// e keeps precedence, code 1).
+inline constexpr int event_seq_diffusion_no_scatter = 7;
+// [MCNX-TRP-06] the diffusion row's dt is not, bitwise, the remainder its
+// scatter row left (logged dt_rem - dt): the episode finishes the step over
+// exactly Dt_rem.
+inline constexpr int event_seq_diffusion_remainder = 8;
 
 // `row` must already have passed event_row_violation (valid key and kind).
 // `iteration` is the transport step the row was logged in.
@@ -496,8 +603,12 @@ constexpr int event_sequence_violation(const PacketTrace &t,
                                        const int iteration) noexcept {
   const std::uint32_t e = static_cast<std::uint32_t>(row.v[ev_col_e]);
   // Creation leaves e = 0, so the first episode of any packet is e = 1.
-  if (!t.seen)
-    return e == 1u ? event_seq_ok : event_seq_first_e;
+  const bool diffusion = row.v[ev_col_kind] == double(event_kind_diffusion);
+  if (!t.seen) {
+    if (e != 1u)
+      return event_seq_first_e;
+    return diffusion ? event_seq_diffusion_no_scatter : event_seq_ok;
+  }
   if (t.removed)
     return event_seq_after_removal;
   if (t.step_end_iter == iteration)
@@ -508,9 +619,14 @@ constexpr int event_sequence_violation(const PacketTrace &t,
     return event_seq_changed;
   if ((t.prev_kind == event_kind_scatter ||
        t.prev_kind == event_kind_cell_exit) &&
-      row.v[ev_col_kind] != double(event_kind_diffusion) &&
       iteration > t.prev_iter)
     return event_seq_no_terminator;
+  if (diffusion) {
+    if (t.prev_kind != event_kind_scatter || iteration != t.prev_iter)
+      return event_seq_diffusion_no_scatter;
+    if (row.v[ev_col_dt] != t.prev_rem)
+      return event_seq_diffusion_remainder;
+  }
   return event_seq_ok;
 }
 
@@ -527,10 +643,15 @@ constexpr PacketTrace event_sequence_advance(PacketTrace t,
   t.last_e = static_cast<std::uint32_t>(row.v[ev_col_e]);
   if (kind == event_kind_absorb || kind == event_kind_escape)
     t.removed = true;
-  if (kind == event_kind_step_end)
+  // A diffusion episode consumes all remaining step time ([MCNX-TRP-06]): it
+  // ends the packet's step exactly as a step-end row does.
+  if (kind == event_kind_step_end || kind == event_kind_diffusion)
     t.step_end_iter = iteration;
   t.prev_kind = kind;
   t.prev_iter = iteration;
+  t.prev_rem = kind == event_kind_diffusion
+                   ? 0.0
+                   : event_time_decode(row.v[ev_col_dt_rem]) - row.v[ev_col_dt];
   return t;
 }
 
@@ -547,8 +668,8 @@ void reset_event_log_step();
 // pass's kernels are synchronized. Aborts if the pass attempted more rows
 // than the buffer holds, if a q is not exact in binary64, or if the row
 // counts disagree with the same pass's episode-audit buffer (rows = slot 11,
-// scatter rows = slot 10, absorb rows = slot 13; layout in
-// mcnux_advance.hxx).
+// scatter rows = slot 10, absorb rows = slot 13, diffusion rows = slot 16;
+// layout in mcnux_advance.hxx).
 void fold_event_log(const amrex::Gpu::DeviceVector<double> &rows_dev,
                     const amrex::Gpu::DeviceVector<int> &count_dev,
                     const amrex::Gpu::DeviceVector<double> &audit_dev,
@@ -603,16 +724,31 @@ constexpr EventRow evt_row(const int kind, const std::uint32_t e_key,
   return evt_row_at(kind, e_key, with_direction, res, evt_kinematics(kind));
 }
 
-// A diffusion row keyed (evt_q, evt_e) whose five uniforms were drawn at
-// e_key. The payload slots hold arbitrary finite values.
-constexpr EventRow evt_diffusion_row(const std::uint32_t e_key) {
+// The remainder the scatter fixture leaves (its dt_rem 0.5 less its segment):
+// the dt of every diffusion fixture row, so that a diffusion row can follow
+// the scatter fixture in a sequence.
+inline constexpr double evt_dif_dt = 0.5 - evt_dt;
+
+// A conforming diffusion row keyed (evt_q, evt_e) whose five uniforms were
+// drawn at e_key, over the remainder dt with the given branch, f_free and
+// cos theta_2; the legs are the kernel's split.
+constexpr EventRow evt_diffusion_row_at(const std::uint32_t e_key,
+                                        const double dt, const double f_free,
+                                        const bool atom,
+                                        const double cos_theta2) {
   int c = int(e_key) - 1;
   const DiffusionUniforms du = diffusion_uniforms(evt_S, evt_q, c);
   const double x[3] = {0.125, -0.25, 0.5};
   const double p[3] = {0.0, 0.6, 0.8};
-  return make_event_row(evt_q, evt_e, event_kind_diffusion, du.P, du.u1, du.u2,
-                        du.r, du.u_phi, 0, 1.25, 10.0, evt_dt, x, p, 1.0, 0.25,
-                        0.75, 0.5, 0.125, 0.375, 1.0);
+  const DiffusionTimeSplit sp = diffusion_time_split(f_free, atom, dt);
+  return make_diffusion_row(evt_q, evt_e, du.P, du.u1, du.u2, du.r, du.u_phi,
+                            0, 1.25, 10.0, dt, x, p, 1.0, 2.0e-16, 2.0e-16,
+                            sp.t_adv, sp.t_free, f_free, atom, cos_theta2);
+}
+
+// The continuous-branch fixture: f_free = 0.25, cos theta_2 = 0.5.
+constexpr EventRow evt_diffusion_row(const std::uint32_t e_key) {
+  return evt_diffusion_row_at(e_key, evt_dif_dt, 0.25, false, 0.5);
 }
 
 constexpr EventRow evt_with(EventRow r, const int col, const double value) {
@@ -632,6 +768,9 @@ inline constexpr EventRow evt_good_cell =
 inline constexpr EventRow evt_good_scatter =
     evt_row(event_kind_scatter, evt_e, true, 2.0e-16);
 inline constexpr EventRow evt_good_diffusion = evt_diffusion_row(evt_e);
+// The no-scatter atom: f_free = 1 by rule, cos theta_2 = 1, no advection.
+inline constexpr EventRow evt_good_atom =
+    evt_diffusion_row_at(evt_e, evt_dif_dt, 1.0, true, 1.0);
 
 // Zero opacity in both channels: neither time ever fires.
 inline constexpr double evt_inf = std::numeric_limits<double>::infinity();
@@ -696,6 +835,15 @@ constexpr int evt_seq2_altered(const std::uint32_t e2, const int col,
   const EvtStep s[2] = {
       {evt_seq_row(event_kind_step_end, 1u), 1},
       {evt_with(evt_seq_row(event_kind_cell_exit, e2), col, value), 2}};
+  return evt_sequence_code(s, 2);
+}
+
+// A scatter row and then, in the same step, the diffusion fixture altered in
+// one column (the sequence rules do not re-run the per-row audit).
+constexpr int evt_seq2_dif_altered(const int col, const double value) {
+  const EvtStep s[2] = {
+      {evt_seq_row(event_kind_scatter, 1u), 1},
+      {evt_with(evt_seq_row(event_kind_diffusion, 2u), col, value), 1}};
   return evt_sequence_code(s, 2);
 }
 
@@ -1049,16 +1197,168 @@ static_assert(
     "an escape row may hold any competition winner (the domain exit "
     "overrides it), but its dt is still the recomputed dt_event");
 static_assert(
-    event_row_violation(detail::evt_S,
-                        detail::evt_with(detail::evt_good_diffusion,
-                                         ev_col_dt, 0.125)) == event_row_ok &&
+    !event_row_recomputes(detail::evt_good_diffusion) &&
+        event_row_violation(detail::evt_S, detail::evt_good_diffusion) ==
+            event_row_ok &&
         event_row_violation(detail::evt_S,
                             detail::evt_with(detail::evt_good_cell,
                                              ev_col_u4, 0.5)) ==
             event_row_extra_draw &&
         event_row_bad_competition == 9,
     "the competition rule skips diffusion rows (their four slots are "
-    "payload) and is tested after codes 1..8");
+    "payload, not competition inputs) and is tested after codes 1..8");
+
+// ---------------------------------------------------------------------------
+// The diffusion row's own rules ([MCNX-TRP-06..10]): planted violations.
+// ---------------------------------------------------------------------------
+static_assert(
+    ev_col_dif_t_adv == 21 && ev_col_dif_t_free == 22 &&
+        ev_col_dif_f_free == 23 && ev_col_dif_cos_theta2 == 24 &&
+        event_diffusion_atom < 0.0 && event_diffusion_atom != event_undrawn &&
+        event_diffusion_atom != event_dt_never &&
+        event_row_bad_diffusion_cap == 10 &&
+        event_row_bad_diffusion_atom == 11 &&
+        event_row_bad_diffusion_legs == 12 &&
+        event_row_bad_diffusion_angle == 13,
+    "the diffusion payload reuses the four competition slots (no widening), "
+    "the atom sentinel is a value of its own, and the diffusion codes are "
+    "appended after the competition code");
+static_assert(
+    detail::evt_good_diffusion.v[ev_col_dt] == 0.4375 &&
+        detail::evt_good_diffusion.v[ev_col_dif_t_adv] == 0.328125 &&
+        detail::evt_good_diffusion.v[ev_col_dif_t_free] == 0.109375 &&
+        detail::evt_good_diffusion.v[ev_col_dif_f_free] == 0.25 &&
+        detail::evt_good_diffusion.v[ev_col_dif_cos_theta2] == 0.5 &&
+        detail::evt_good_diffusion.v[ev_col_dif_t_adv] +
+                detail::evt_good_diffusion.v[ev_col_dif_t_free] ==
+            detail::evt_good_diffusion.v[ev_col_dt],
+    "a continuous-branch diffusion row logs the remainder, the two legs that "
+    "sum to it, f_free and cos theta_2");
+static_assert(
+    event_row_violation(detail::evt_S, detail::evt_good_atom) ==
+            event_row_ok &&
+        detail::evt_good_atom.v[ev_col_dif_f_free] == event_diffusion_atom &&
+        detail::evt_good_atom.v[ev_col_dif_t_adv] == 0.0 &&
+        detail::evt_good_atom.v[ev_col_dif_t_free] ==
+            detail::evt_good_atom.v[ev_col_dt] &&
+        detail::evt_good_atom.v[ev_col_dif_cos_theta2] == 1.0 &&
+        detail::evt_good_atom.v[ev_col_ndraw] == 5.0,
+    "[MCNX-TRP-07], [MCNX-TRP-10] an atom-branch row carries the sentinel, "
+    "all five draws, no advection leg and cos theta_2 = 1");
+static_assert(
+    event_row_violation(
+        detail::evt_S,
+        detail::evt_diffusion_row_at(detail::evt_e, detail::evt_dif_dt, 0.0,
+                                     false, -1.0)) == event_row_ok &&
+        event_row_violation(
+            detail::evt_S,
+            detail::evt_diffusion_row_at(detail::evt_e, detail::evt_dif_dt,
+                                         1.0, false, 0.25)) == event_row_ok,
+    "the end points of the continuous branch conform: f_free = 0 (pure "
+    "advection) and a clamped f_free = 1 that is not the atom");
+static_assert(
+    event_row_violation(detail::evt_S,
+                        detail::evt_with(detail::evt_good_diffusion,
+                                         ev_col_dif_f_free, 1.25)) ==
+            event_row_bad_diffusion_cap &&
+        event_row_violation(detail::evt_S,
+                            detail::evt_with(detail::evt_good_diffusion,
+                                             ev_col_dif_f_free, -0.25)) ==
+            event_row_bad_diffusion_cap &&
+        event_row_violation(detail::evt_S,
+                            detail::evt_with(detail::evt_good_diffusion,
+                                             ev_col_dif_f_free,
+                                             event_undrawn)) ==
+            event_row_bad_diffusion_cap &&
+        event_row_violation(detail::evt_S,
+                            detail::evt_with(detail::evt_good_diffusion,
+                                             ev_col_dif_f_free,
+                                             event_dt_never)) ==
+            event_row_bad_diffusion_cap,
+    "[MCNX-TRP-08] the audit rejects a displacement beyond the causal cap "
+    "r_d <= Dt'_rem (f_free above 1), a negative one, and a sentinel that is "
+    "not the atom's");
+static_assert(
+    event_row_violation(detail::evt_S,
+                        detail::evt_with(detail::evt_good_atom,
+                                         ev_col_dif_cos_theta2, 0.5)) ==
+            event_row_bad_diffusion_atom &&
+        event_row_violation(
+            detail::evt_S,
+            detail::evt_with(detail::evt_good_atom, ev_col_dif_cos_theta2,
+                             0.99999999999999989)) ==
+            event_row_bad_diffusion_atom &&
+        event_row_violation(detail::evt_S,
+                            detail::evt_with(detail::evt_good_atom,
+                                             ev_col_dif_t_adv, 0.125)) ==
+            event_row_bad_diffusion_atom &&
+        event_row_violation(
+            detail::evt_S,
+            detail::evt_with(detail::evt_good_diffusion, ev_col_dif_f_free,
+                             event_diffusion_atom)) ==
+            event_row_bad_diffusion_atom,
+    "[MCNX-TRP-10] the audit rejects an atom-branch row whose cos theta_2 is "
+    "not exactly 1 or that has an advection leg");
+static_assert(
+    event_row_violation(detail::evt_S,
+                        detail::evt_with(detail::evt_good_diffusion,
+                                         ev_col_dt, 0.125)) ==
+            event_row_bad_diffusion_legs &&
+        event_row_violation(detail::evt_S,
+                            detail::evt_with(detail::evt_good_diffusion,
+                                             ev_col_dif_t_free, 0.125)) ==
+            event_row_bad_diffusion_legs &&
+        event_row_violation(detail::evt_S,
+                            detail::evt_with(detail::evt_good_diffusion,
+                                             ev_col_dif_t_adv, 0.25)) ==
+            event_row_bad_diffusion_legs &&
+        event_row_violation(
+            detail::evt_S,
+            detail::evt_swapped(detail::evt_good_diffusion, ev_col_dif_t_adv,
+                                ev_col_dif_t_free)) ==
+            event_row_bad_diffusion_legs &&
+        event_row_violation(detail::evt_S,
+                            detail::evt_with(detail::evt_good_diffusion,
+                                             ev_col_dif_f_free, 0.5)) ==
+            event_row_bad_diffusion_legs &&
+        event_row_violation(detail::evt_S,
+                            detail::evt_with(detail::evt_good_atom,
+                                             ev_col_dif_t_free, 0.25)) ==
+            event_row_bad_diffusion_legs &&
+        event_row_violation(
+            detail::evt_S,
+            detail::evt_diffusion_row_at(detail::evt_e, 0.0, 0.25, false,
+                                         0.5)) ==
+            event_row_bad_diffusion_legs,
+    "[MCNX-TRP-09] the audit rejects legs that do not sum to the remainder "
+    "bitwise, legs that sum to it but are not the split of the logged f_free "
+    "(swapped, or a changed f_free), an atom row that does not push over "
+    "the whole remainder, and an episode over no remainder");
+static_assert(
+    event_row_violation(detail::evt_S,
+                        detail::evt_with(detail::evt_good_diffusion,
+                                         ev_col_dif_cos_theta2, 1.25)) ==
+            event_row_bad_diffusion_angle &&
+        event_row_violation(detail::evt_S,
+                            detail::evt_with(detail::evt_good_diffusion,
+                                             ev_col_dif_cos_theta2, -1.5)) ==
+            event_row_bad_diffusion_angle,
+    "[MCNX-TRP-10] the audit rejects a cos theta_2 outside [-1, 1]");
+static_assert(
+    event_row_violation(detail::evt_S,
+                        detail::evt_with(detail::evt_good_diffusion,
+                                         ev_col_res_nu, 2.0e-14)) ==
+            event_row_bad_residual &&
+        event_row_violation(detail::evt_S,
+                            detail::evt_with(detail::evt_good_atom,
+                                             ev_col_res_null, 1.5e-14)) ==
+            event_row_bad_residual &&
+        event_row_violation(detail::evt_S,
+                            detail::evt_with(detail::evt_good_diffusion,
+                                             ev_col_res_nu, -1.0e-16)) ==
+            event_row_bad_residual,
+    "[MCNX-TRP-10] the audit rejects a diffusion row whose redrawn momentum "
+    "misses the elasticity or null bound of 1e-14");
 static_assert(
     event_row_violation(
         detail::evt_S,
@@ -1129,12 +1429,74 @@ static_assert(
     "the sequence rules the audit already had: no row after a step-end row "
     "of the same step, first e = 1, e + 1 with none missing or repeated, "
     "constant weight and species");
+
+// The diffusion row in a packet's sequence ([MCNX-TRP-06]).
 static_assert(
-    detail::evt_seq2(event_kind_cell_exit, 1, event_kind_diffusion, 2) ==
+    detail::evt_seq2(event_kind_scatter, 1, event_kind_diffusion, 1) ==
             event_seq_ok &&
-        detail::evt_seq2(event_kind_diffusion, 1, event_kind_cell_exit, 2) ==
-            event_seq_ok,
-    "the terminator rule is not applied next to a diffusion row");
+        detail::evt_seq3(event_kind_cell_exit, 1, event_kind_scatter, 1,
+                         event_kind_diffusion, 1) == event_seq_ok &&
+        detail::evt_seq3(event_kind_step_end, 1, event_kind_scatter, 2,
+                         event_kind_diffusion, 2) == event_seq_ok &&
+        detail::evt_seq3(event_kind_scatter, 1, event_kind_diffusion, 1,
+                         event_kind_cell_exit, 2) == event_seq_ok &&
+        detail::evt_seq3(event_kind_scatter, 1, event_kind_diffusion, 1,
+                         event_kind_scatter, 2) == event_seq_ok,
+    "a diffusion row directly after a scatter row of the same step is "
+    "accepted, it ends that step, and the packet goes on in the next one");
+static_assert(
+    detail::evt_seq3(event_kind_scatter, 1, event_kind_diffusion, 1,
+                     event_kind_diffusion, 1) == event_seq_after_step_end &&
+        detail::evt_seq3(event_kind_scatter, 1, event_kind_diffusion, 1,
+                         event_kind_scatter, 1) == event_seq_after_step_end &&
+        detail::evt_seq3(event_kind_scatter, 1, event_kind_diffusion, 1,
+                         event_kind_cell_exit, 1) ==
+            event_seq_after_step_end &&
+        detail::evt_seq3(event_kind_scatter, 1, event_kind_diffusion, 1,
+                         event_kind_step_end, 1) == event_seq_after_step_end &&
+        detail::evt_seq3(event_kind_scatter, 1, event_kind_diffusion, 1,
+                         event_kind_absorb, 1) == event_seq_after_step_end,
+    "[MCNX-TRP-06] the audit rejects a second diffusion episode of the same "
+    "(packet, step), and any sampling episode, absorption included, after "
+    "the diffusion episode in that step");
+static_assert(
+    detail::evt_seq2(event_kind_cell_exit, 1, event_kind_diffusion, 1) ==
+            event_seq_diffusion_no_scatter &&
+        detail::evt_seq2(event_kind_step_end, 1, event_kind_diffusion, 2) ==
+            event_seq_diffusion_no_scatter &&
+        detail::evt_seq3(event_kind_scatter, 1, event_kind_diffusion, 1,
+                         event_kind_diffusion, 2) ==
+            event_seq_diffusion_no_scatter &&
+        detail::evt_seq3(event_kind_scatter, 1, event_kind_cell_exit, 1,
+                         event_kind_diffusion, 1) ==
+            event_seq_diffusion_no_scatter &&
+        detail::evt_seq1(event_kind_diffusion, 1u, 1) ==
+            event_seq_diffusion_no_scatter &&
+        detail::evt_seq1(event_kind_diffusion, 2u, 1) == event_seq_first_e &&
+        event_seq_diffusion_no_scatter == 7,
+    "[MCNX-TRP-06] the audit rejects a diffusion episode without a performed "
+    "scattering directly before it in the same step: after a cell exit, at "
+    "the start of a step, or as a packet's first row (where a wrong first e "
+    "keeps precedence)");
+static_assert(
+    detail::evt_seq2(event_kind_scatter, 1, event_kind_diffusion, 2) ==
+            event_seq_no_terminator &&
+        detail::evt_seq2(event_kind_cell_exit, 1, event_kind_diffusion, 2) ==
+            event_seq_no_terminator,
+    "a diffusion row in a later step than the scatter or cell-exit row "
+    "before it is the missing-terminator violation: the exemption the rule "
+    "once had next to diffusion rows is gone");
+static_assert(
+    detail::evt_seq2_dif_altered(ev_col_dt, 0.25) ==
+            event_seq_diffusion_remainder &&
+        detail::evt_seq2_dif_altered(ev_col_dt, 0.5) ==
+            event_seq_diffusion_remainder &&
+        detail::evt_seq2_dif_altered(ev_col_dt, detail::evt_dif_dt) ==
+            event_seq_ok &&
+        event_seq_diffusion_remainder == 8,
+    "[MCNX-TRP-06] the audit rejects a diffusion episode that does not run "
+    "over exactly the remainder its scattering left (the scatter row's "
+    "dt_rem - dt, bitwise), e.g. over the pre-scatter remainder");
 
 // Cell-face rule.
 static_assert(

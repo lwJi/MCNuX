@@ -170,6 +170,9 @@ extern "C" void MCNuX_Emission(CCTK_ARGUMENTS) {
   // (kappa' is never used in emission); the default explicit scheme leaves
   // every count-pass expression byte-for-byte the baseline.
   const TrpParams trp = trp_params_from_parameters();
+  // Diffusion-regime threshold ([MCNX-TRP-06]) of the remainder pass's
+  // episode loop, read once per step.
+  const double diff_tau = tau_diff;
   // With the table source, the run's resident tables, for the count pass and
   // the remainder pass alike, counting range clamps into one buffer for the
   // whole call ([MCNX-GPU-09], [MCNX-GPU-11]). With the analytic source nothing
@@ -618,7 +621,7 @@ extern "C" void MCNuX_Emission(CCTK_ARGUMENTS) {
           const EpisodeAdvance advance{mgather, fgather,    views,   src,
                                        ap,      trp,        table_eval, S,
                                        dV,      dt,         trp_dt_c,
-                                       ep_audit_ptr, esc_ptr, nullptr,
+                                       diff_tau, ep_audit_ptr, esc_ptr, nullptr,
                                        ev_sink, xbound,    exc_ptr};
           amrex::ParallelFor(total,
                              [=] AMREX_GPU_DEVICE(amrex::Long ord) noexcept {

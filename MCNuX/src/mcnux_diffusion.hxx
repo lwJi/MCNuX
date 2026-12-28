@@ -46,11 +46,13 @@
 // Nothing here draws a random number: every uniform draw (P of the
 // displacement; r and u_phi of the momentum) is passed in as a plain double
 // (the mcnux_tetrad.hxx convention), and the branches are comparisons on
-// them. Nothing in the episode loop calls these functions yet. The two-leg
-// position update of [MCNX-TRP-09] is diffusion_legs() of
-// mcnux_diffusion_legs.hxx (which includes this header, and is not called
-// from the loop either); the diffusion episode itself ([MCNX-TRP-06],
-// [MCNX-TRP-07]: the hand-off, the draws and the call site) is later work.
+// them. The two-leg position update of [MCNX-TRP-09] is diffusion_legs() of
+// mcnux_diffusion_legs.hxx (which includes this header). The one production
+// caller of the sampler, the legs and the outgoing-momentum operator is the
+// diffusion episode of EpisodeAdvance (mcnux_advance.hxx; [MCNX-TRP-06],
+// [MCNX-TRP-07]: the hand-off after a performed scattering, the five draws
+// and the call site), in this order: diffusion_uniforms,
+// diffusion_displacement, diffusion_legs, diffusion_momentum_exchange.
 //
 // OUTGOING MOMENTUM AND EXCHANGE ([MCNX-TRP-10] :313-321). The operator
 // diffusion_momentum_exchange() composes three existing pieces and adds no
@@ -74,8 +76,9 @@
 // READING TAKEN (an inference from the spec text, not spec text; the spec
 // says only that the net exchange of the episode is one effective
 // scattering): p_in is the momentum the packet ENTERED the episode with,
-// together with its own p^t — at the future call site, the outgoing momentum
-// of the scattering that triggered the hand-off, at the scattering cell. It
+// together with its own p^t — at the call site (EpisodeAdvance), the outgoing
+// momentum of the scattering that triggered the hand-off, at the scattering
+// cell. It
 // is NOT the momentum the free-streaming leg leaves behind: geodesic
 // propagation is not a fluid exchange (hydro-coupling-source-terms.md:119),
 // so the tally carries no push term, and the packet's final momentum is the

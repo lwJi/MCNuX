@@ -36,6 +36,12 @@ MCNuX::trapped_scheme = "explicit"
 MCNuX::rng_seed = 1296518744
 MCNuX::E_p = 10.0
 
+# Diffusion-regime entry off ([MCNX-TRP-06], MCNuX::tau_diff): this run
+# predates the diffusion episode and is a pin of the discrete episode loop,
+# but its scattering depth kappa_s Dt_rem can exceed the default threshold 3.
+# No step reaches 1e30, so every scattering is followed by a sampling episode.
+MCNuX::tau_diff = 1.0e30
+
 # nu_e only. kappa_a0 must stay non-zero (eta is proportional to it) but is
 # far too small to absorb anything.
 MCNuX::opacity_source = "analytic"

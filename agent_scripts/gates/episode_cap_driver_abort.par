@@ -39,6 +39,12 @@ MCNuX::test_event_log = no
 MCNuX::trapped_scheme = "explicit"
 MCNuX::opacity_source = "analytic"
 
+# Diffusion-regime entry off ([MCNX-TRP-06], MCNuX::tau_diff): this run
+# predates the diffusion episode and is a pin of the discrete episode loop,
+# but its scattering depth kappa_s Dt_rem can exceed the default threshold 3.
+# No step reaches 1e30, so every scattering is followed by a sampling episode.
+MCNuX::tau_diff = 1.0e30
+
 # Scattering only: an absorption would remove the packet at its first event.
 MCNuX::kappa_a0[0] = 0.0
 
