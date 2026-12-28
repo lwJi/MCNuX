@@ -19,6 +19,7 @@ MCNuX is a GPU Monte Carlo neutrino transport code implemented as a Cactus thorn
 
 - Packet operators walk tiles via `for_each_packet_tile` + `amrex::ParallelFor` — never `loop_all_device` for packets. Grid functions use `loop_all_device` from `loop_device.hxx` with the field's centering (`<1,1,1>` ccc, `<0,0,0>` vertex).
 - Table consumers use `RangedTableCoefficients`, never the bare `BaselineTableCoefficients` assembly.
+- The per-episode coefficient step (one coefficient-interface evaluation, the table-source non-finite flag, unit conversion, relabeling) is `episode_coefficients()` in `mcnux_advance.hxx`; the episode functor calls it exactly once per episode and its provenance selftests are in `mcnux_selftest_provenance.cxx`.
 - The selftest index→name row table in `mcnux_selftest.cxx` is APPEND-ONLY; new checks go in a per-domain `mcnux_selftest_<domain>.cxx` with its appender declared in `mcnux_selftest.hxx`.
 - Every shared header is `#include`d from `stub.cxx` so its static_asserts run on every build.
 - A static_assert never feeds a NaN through `constexpr` code: the device compilers refuse to constant-evaluate it (amdclang++ rejects NaN-producing arithmetic, nvcc any comparison of a NaN) while GCC accepts it, so only the GPU CI jobs fail. NaN cases go in the runtime selftest battery (`mcnux_selftest_excursion.cxx`, row 198).

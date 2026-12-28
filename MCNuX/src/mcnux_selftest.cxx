@@ -428,6 +428,20 @@
 //                                                 index or position is a
 //                                                 violation in its own
 //                                                 direction, never within)
+// 199..200  provenance.analytic.{explicit,
+//                           relabeled}          [MCNX-INT-05] (event-side
+//                                                 kappa_a, kappa_s ==
+//                                                 coefficient-interface value,
+//                                                 bitwise; primed under the
+//                                                 relabeled scheme, alpha < 1
+//                                                 and alpha = 1 both met)
+// 201..202  provenance.table.{explicit,
+//                           relabeled}          [MCNX-INT-05] (the same on
+//                                                 the synthetic tables)
+// 203       provenance.nonfinite_flag             [MCNX-INT-05] (the audit
+//                                                 slot 14 predicate is set
+//                                                 exactly where a table
+//                                                 coefficient is not finite)
 //
 // Tiers, per specs/README.md and the tolerance discussion in mcnux_units.hxx:
 //   * exact   — pass requires a measured error of identically 0 (KATs, the
@@ -648,6 +662,14 @@ void run_battery(Battery &b) {
   // mcnux_excursion.hxx. It is checked here and not by a static_assert
   // because the device compilers do not constant-evaluate NaN operands.
   append_excursion_rows(b);
+
+  // Rows 199..203 — the coefficient provenance of
+  // specs/neutrino-matter-interactions.md [MCNX-INT-05] through
+  // episode_coefficients() of mcnux_advance.hxx: the opacities handed to the
+  // event-side draws equal the coefficient interface at the episode cell,
+  // bitwise, analytic and tabulated, explicit and relabeled; and the flag
+  // that makes a non-finite table coefficient fatal.
+  append_provenance_rows(b);
 }
 
 // Size of the MCNuX::mcnux_selftest array as declared in interface.ccl.

@@ -180,6 +180,62 @@ struct FreeStreamAdvance {
 // Sampling episodes
 // ---------------------------------------------------------------------------
 
+// The opacities of one sampling episode, code units, as the two
+// interaction_time draws of EpisodeAdvance consume them.
+struct EpisodeCoefficients {
+  double kappa_a_samp, kappa_s_samp;
+  // A table evaluation returned a kappa_a, kappa_s or eta that is not finite.
+  // The caller counts it into audit slot 14, which aborts the run.
+  bool nonfinite;
+};
+
+// The coefficient step of an episode ([MCNX-INT-05]): ONE evaluation of the
+// source-agnostic interface at the episode cell's fluid state, lookup energy
+// in MeV, opacities cm^-1 -> code via the pinned wrapper (never a retyped
+// literal). nu_code is the fluid-frame energy in code units; trp_dt_c the
+// cell light-crossing time of [MCNX-TRP-04].
+//
+// Trapped-regime relabeling ([MCNX-TRP-02], event-sampling law substitution
+// point): with trapped_scheme = "relabeled", alpha per (cell, species, energy
+// bin) is the [MCNX-TRP-04] selection rule on the UNPRIMED code-unit kappa_a
+// (or the fixed-alpha override), and the primed pair is what is returned. It
+// feeds the two interaction_time draws and NOTHING else: the RNG draw sites
+// are scheme-independent (the [MCNX-TRP-05] alpha = 1 bitwise obligation),
+// and every deposit, audit, and tally keeps the actual fired event's
+// quantities. On the default explicit branch the returned pair is a bitwise
+// copy of the converted interface values (zero FP ops).
+//
+// The only caller in production is EpisodeAdvance; selftest rows 199..203
+// (mcnux_selftest_provenance.cxx) call it at pinned points.
+AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE EpisodeCoefficients
+episode_coefficients(const CoefficientSource src,
+                     const AnalyticOpacityParams &ap,
+                     const RangedTableCoefficients &table_eval, const Species s,
+                     const double nu_code, const FluidState &state,
+                     const TrpParams &trp, const double trp_dt_c) noexcept {
+  const Coefficients co = evaluate_coefficients(
+      src, ap, table_eval, s, fluid_frame_energy_MeV(nu_code), state);
+  const bool nonfinite =
+      src == CoefficientSource::Table &&
+      (!std::isfinite(co.kappa_a) || !std::isfinite(co.kappa_s) ||
+       !std::isfinite(co.eta));
+  const double kappa_s_code = opacity_cgs_to_code(co.kappa_s);
+  const double kappa_a_code = opacity_cgs_to_code(co.kappa_a);
+
+  double kappa_a_samp = kappa_a_code;
+  double kappa_s_samp = kappa_s_code;
+  if (trp.relabeled) {
+    const double alpha = effective_alpha(trp, kappa_a_code, trp_dt_c);
+    // Map by NAME (RelabeledCoefficients field order differs from
+    // Coefficients); the eta slot is unused in the sampling law.
+    const RelabeledCoefficients rc =
+        relabel(0.0, kappa_a_code, kappa_s_code, alpha);
+    kappa_a_samp = rc.kappa_a_p;
+    kappa_s_samp = rc.kappa_s_p;
+  }
+  return {kappa_a_samp, kappa_s_samp, nonfinite};
+}
+
 struct EpisodeAdvance {
   // Both gathers of the episode: the trilinear vertex metric ([MCNX-GEO-03])
   // and the one-cell fluid state ([MCNX-INT-05]), of the packet's box.
@@ -344,46 +400,22 @@ struct EpisodeAdvance {
           fluid_frame_energy(ms.alpha, ms.beta, p, pt_up, u4);
 
       // (3) Coefficients ONLY via the source-agnostic interface at the
-      // cell fluid state ([MCNX-INT-05]), lookup energy in MeV, opacities
-      // cm^-1 -> code via the pinned wrapper (never a retyped literal).
-      const Coefficients co = evaluate_coefficients(
-          src, ap, table_eval, s, fluid_frame_energy_MeV(nu_code), fs.state);
-      if (src == CoefficientSource::Table &&
-          (!std::isfinite(co.kappa_a) || !std::isfinite(co.kappa_s) ||
-           !std::isfinite(co.eta)))
+      // cell fluid state ([MCNX-INT-05]), primed when the relabeled scheme
+      // is selected: episode_coefficients() above, called once per episode.
+      // A non-finite table coefficient is fatal (fold_episode_audit).
+      const EpisodeCoefficients ec = episode_coefficients(
+          src, ap, table_eval, s, nu_code, fs.state, trp, trp_dt_c);
+      if (ec.nonfinite)
         amrex::Gpu::Atomic::AddNoRet(&audit_ptr[14], 1.0);
-      const double kappa_s_code = opacity_cgs_to_code(co.kappa_s);
-      const double kappa_a_code = opacity_cgs_to_code(co.kappa_a);
-
-      // Trapped-regime relabeling ([MCNX-TRP-02], event-sampling law
-      // substitution point): with trapped_scheme = "relabeled", alpha per
-      // (cell, species, energy bin) is the [MCNX-TRP-04] selection rule on
-      // the UNPRIMED code-unit kappa_a (or the fixed-alpha override), and
-      // the primed pair feeds the two interaction_time draws below —
-      // NOWHERE else: the RNG draw sites are scheme-independent (the
-      // [MCNX-TRP-05] alpha = 1 bitwise obligation), and every deposit,
-      // audit, and tally keeps the actual fired event's quantities. On the
-      // default explicit branch these are bitwise copies (zero FP ops).
-      double kappa_a_samp = kappa_a_code;
-      double kappa_s_samp = kappa_s_code;
-      if (trp.relabeled) {
-        const double alpha = effective_alpha(trp, kappa_a_code, trp_dt_c);
-        // Map by NAME (RelabeledCoefficients field order differs from
-        // Coefficients); the eta slot is unused in the sampling law.
-        const RelabeledCoefficients rc =
-            relabel(0.0, kappa_a_code, kappa_s_code, alpha);
-        kappa_a_samp = rc.kappa_a_p;
-        kappa_s_samp = rc.kappa_s_p;
-      }
 
       // (4) [MCNX-INT-06]: both channel draws ALWAYS consumed; the
       // cell-exit bound uses the FROZEN episode-start coordinate velocity
       // and the episode cell's faces from above.
       const EpisodeUniforms eu = episode_uniforms(S, q, e);
       const double dt_s =
-          interaction_time(eu.u_s, pt_up, kappa_s_samp, nu_code);
+          interaction_time(eu.u_s, pt_up, ec.kappa_s_samp, nu_code);
       const double dt_a =
-          interaction_time(eu.u_a, pt_up, kappa_a_samp, nu_code);
+          interaction_time(eu.u_a, pt_up, ec.kappa_a_samp, nu_code);
       // The exit bound is inflated by a few ulps (an implementation-
       // freedom choice like the entry adjustment above): the RK4 segment
       // of an exactly-computed dt_exit can land roundoff-SHORT of the

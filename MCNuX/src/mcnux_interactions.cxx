@@ -153,11 +153,12 @@ extern "C" void MCNuX_EpisodeDriver(CCTK_ARGUMENTS) {
 
 
   // Captured once per step, host side (the mcnux_emission.cxx shape).
-  // [MCNX-INT-05]: the single narrow evaluate_coefficients expression of
-  // EpisodeAdvance (mcnux_advance.hxx) is where the trapped-regime relabeling
-  // of mcnux_trp.hxx substitutes (event-sampling law only, [MCNX-TRP-02])
-  // when trapped_scheme = "relabeled"; with the default explicit scheme the
-  // sampling expressions are byte-for-byte the baseline.
+  // [MCNX-INT-05]: episode_coefficients() (mcnux_advance.hxx), the one
+  // coefficient evaluation of an EpisodeAdvance episode, is where the
+  // trapped-regime relabeling of mcnux_trp.hxx substitutes (event-sampling
+  // law only, [MCNX-TRP-02]) when trapped_scheme = "relabeled"; with the
+  // default explicit scheme the sampling expressions are byte-for-byte the
+  // baseline.
   const CoefficientSource src = selected_coefficient_source();
   const AnalyticOpacityParams ap = analytic_params_from_parameters();
   const TrpParams trp = trp_params_from_parameters();
