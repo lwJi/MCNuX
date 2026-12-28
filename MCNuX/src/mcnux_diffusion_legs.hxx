@@ -15,8 +15,11 @@
 //
 // It does NOT own: the displacement sampler and the correlated-momentum law
 // (mcnux_diffusion.hxx), the outgoing momentum and the exchange tally of
-// [MCNX-TRP-10], the draw map ([MCNX-TRP-07], diffusion_uniforms of
-// mcnux_interactions.hxx), or any call site. Nothing in the episode loop
+// [MCNX-TRP-10] (diffusion_momentum_exchange of mcnux_diffusion.hxx, which
+// takes the n_f returned here and the momentum the packet entered the
+// episode with — not the p this operator leaves behind), the draw map
+// ([MCNX-TRP-07], diffusion_uniforms of mcnux_interactions.hxx), or any call
+// site. Nothing in the episode loop
 // calls diffusion_legs() yet. It draws no random number and owns no event
 // counter: f_free, the atom flag and the two direction draws are arguments
 // (f_free and `atom` rather than the draw P, so that a caller — and the
@@ -57,9 +60,9 @@
 //     frozen episode kinematics, :206-208) at fluid-frame energy nu along
 //     n_f, and is then evolved by the push from the ADVECTED position. On a
 //     curved metric the tetrad was built at one point and the push starts at
-//     another; which momentum the episode keeps at its end there is the
-//     outgoing-momentum task's question. In flat spacetime there is no
-//     ambiguity.
+//     another; the momentum the episode keeps at its end is not this pushed
+//     one but the redrawn p_out of diffusion_momentum_exchange
+//     (mcnux_diffusion.hxx, READING TAKEN there).
 //
 // WHAT THE CALLER GETS BACK. x and p are in/out:
 //   * no free leg (t_free == 0, or the advected position failed the bound or

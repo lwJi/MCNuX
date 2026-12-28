@@ -543,6 +543,30 @@
 //                                                 leaving the excursion
 //                                                 bound or the domain
 //                                                 returns that outcome)
+// 235       diffusion.exchange.nu_preserved       [MCNX-TRP-10],
+//                                                 [MCNX-INT-04] (-p.u of
+//                                                 the outgoing momentum is
+//                                                 nu to 1e-14: flat static,
+//                                                 boosted, curved)
+// 236       diffusion.exchange.null_closure       [MCNX-TRP-10],
+//                                                 [MCNX-GEO-02] (the
+//                                                 outgoing p^t is the null
+//                                                 closure of its p_i to
+//                                                 1e-14, same fixtures)
+// 237       diffusion.exchange.atom_pin           [MCNX-TRP-10] (the atom:
+//                                                 momentum along n_f,
+//                                                 bitwise, cos(theta2) = 1,
+//                                                 keyed on the flag)
+// 238       diffusion.exchange.one_scattering     [MCNX-TRP-10],
+//                                                 [MCNX-HYD-02] (the
+//                                                 exchange is
+//                                                 scattering_delta of the
+//                                                 in/out pair, bitwise;
+//                                                 dL = 0)
+// 239       diffusion.exchange.device_host_agreement [MCNX-TRP-10] (the
+//                                                 operator in a device
+//                                                 kernel agrees with the
+//                                                 host)
 //
 // Tiers, per specs/README.md and the tolerance discussion in mcnux_units.hxx:
 //   * exact   — pass requires a measured error of identically 0 (KATs, the
@@ -798,6 +822,13 @@ void run_battery(Battery &b) {
   // free-streaming displacements on flat and curved vertex data, the atom
   // and r_d = 0 limits, the causal cap, and the excursion outcomes.
   append_diffusion_legs_rows(b);
+
+  // Rows 235..239 — the outgoing momentum and exchange of a diffusion
+  // episode, specs/trapped-regime-treatment.md [MCNX-TRP-10], through
+  // diffusion_momentum_exchange of mcnux_diffusion.hxx: nu recovery and the
+  // null closure on flat-static, boosted and curved fixtures, the atom pin,
+  // and the exchange as one effective scattering.
+  append_diffusion_exchange_rows(b);
 }
 
 // Size of the MCNuX::mcnux_selftest array as declared in interface.ccl.

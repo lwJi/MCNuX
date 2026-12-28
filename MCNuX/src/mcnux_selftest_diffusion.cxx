@@ -1,5 +1,5 @@
 // ---------------------------------------------------------------------------
-// Rows 204..234 of the MCNuX unit self-test battery (index -> name table in
+// Rows 204..239 of the MCNuX unit self-test battery (index -> name table in
 // mcnux_selftest.cxx) — the diffusion laws of
 // specs/trapped-regime-treatment.md through mcnux_diffusion.hxx: the
 // two-branch displacement law [MCNX-TRP-08] (rows 204..215,
@@ -9,7 +9,10 @@
 // 227, append_diffusion_uniforms_rows); and the two-leg position update
 // [MCNX-TRP-09] through diffusion_legs of mcnux_diffusion_legs.hxx (rows
 // 228..234, append_diffusion_legs_rows; host-side, on synthetic in-memory
-// vertex data).
+// vertex data); and the outgoing momentum and exchange of the episode
+// [MCNX-TRP-10] through diffusion_momentum_exchange of mcnux_diffusion.hxx
+// (rows 235..239, append_diffusion_exchange_rows; on the legs rows' flat and
+// curved fixtures).
 //
 // The laws' functions are not constexpr (erf, erfc, exp, expm1, sqrt, pow,
 // sin, cos), so their checks are here. Every row is boolean or bitwise, so
@@ -26,6 +29,7 @@
 #include "mcnux_geodesic.hxx"
 #include "mcnux_interactions.hxx"
 #include "mcnux_rng.hxx"
+#include "mcnux_srcterms.hxx"
 #include "mcnux_tetrad.hxx"
 #include "mcnux_units.hxx"
 
@@ -1362,6 +1366,397 @@ void append_diffusion_legs_rows(Battery &b) {
            !r.left_domain;
     }
     b.add_boolean("diffusion.legs.excursion_outcome", ok);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Rows 235..239 — the outgoing momentum and exchange [MCNX-TRP-10]
+// ---------------------------------------------------------------------------
+
+namespace {
+
+// The fluid-frame energy of the exchange rows (O(1): the closeness predicate
+// has an absolute floor of 1e-30) and the packet weight.
+constexpr double exch_nu = 1.7;
+constexpr double exch_N = 3.7;
+
+// The fluid-frame direction of the incoming momentum: none of the n_f of
+// legs_draws.
+constexpr double exch_in_draw[2] = {0.83, 0.47};
+
+// The (r, u_phi) draws of the sweeps.
+constexpr double exch_r[] = {0.0, two_m53, 1e-3, 0.25, 0.5, 0.875,
+                             1.0 - two_m53};
+constexpr double exch_u_phi[] = {0.0, 0.125, 0.4, 0.71, 1.0 - two_m53};
+
+// One frozen scattering cell: the kinematics of legs_fluid, the inverse
+// spatial metric of the SAME gather (the null closure is judged against the
+// metric the tetrad was built on), and an incoming momentum of fluid-frame
+// energy exch_nu built through the same tetrad.
+struct ExchangeCell {
+  LegsFluid fl;
+  InverseSpatialMetric gu;
+  double pt_in;
+  double p_in[3];
+};
+
+ExchangeCell exchange_cell(const VertexMetricGather &g, const double x[3],
+                           const double v[3]) {
+  ExchangeCell c{};
+  c.fl = legs_fluid(g, x, v);
+  c.gu = spatial_metric_inverse(g(x[0], x[1], x[2]).g);
+  const CoordinateMomentum in = transform_to_coordinate_frame(
+      c.fl.tet, c.fl.gm, exch_nu,
+      fluid_frame_direction(exch_in_draw[0], exch_in_draw[1]));
+  c.pt_in = in.pt;
+  c.p_in[0] = in.px;
+  c.p_in[1] = in.py;
+  c.p_in[2] = in.pz;
+  return c;
+}
+
+// One operator input, self-contained so that it can be copied to the device.
+struct ExchangeCase {
+  Tetrad tet;
+  SpacetimeMetric gm;
+  UnitVector3 n_f;
+  double f_free;
+  bool atom;
+  double r, u_phi;
+  double pt_in;
+  double p_in[3];
+};
+
+static_assert(std::is_trivially_copyable<ExchangeCase>::value,
+              "cases are copied to the device");
+
+DiffusionExchange exchange_of(const ExchangeCell &c, const UnitVector3 &n_f,
+                              double f_free, bool atom, double r,
+                              double u_phi) {
+  return diffusion_momentum_exchange(c.fl.tet, c.fl.gm, exch_nu, n_f, f_free,
+                                     atom, r, u_phi, exch_N, c.pt_in, c.p_in);
+}
+
+// The fluid-frame components p^(a) of a coordinate momentum (p^t, p_i),
+// through the lower p_mu and the tetrad legs: p_(a) = p_mu e^mu_(a), and
+// p^(0) = -p_(0), p^(i) = p_(i).
+void fluid_frame_components(const LegsFluid &fl, const CoordinateMomentum &p,
+                            double out[4]) {
+  const double lo[4] = {-fl.alpha * fl.alpha * p.pt + fl.beta[0] * p.px +
+                            fl.beta[1] * p.py + fl.beta[2] * p.pz,
+                        p.px, p.py, p.pz};
+  for (int a = 0; a < 4; ++a) {
+    double sum = 0.0;
+    for (int mu = 0; mu < 4; ++mu)
+      sum += lo[mu] * fl.tet.e[a][mu];
+    out[a] = a == 0 ? -sum : sum;
+  }
+}
+
+bool same_momentum_bits(const CoordinateMomentum &a,
+                        const CoordinateMomentum &b) noexcept {
+  return same_bits(a.pt, b.pt) && same_bits(a.px, b.px) &&
+         same_bits(a.py, b.py) && same_bits(a.pz, b.pz);
+}
+
+bool same_delta_bits(const LedgerDelta &a, const LedgerDelta &b) noexcept {
+  return same_bits(a.dPt, b.dPt) && same_bits(a.dPx, b.dPx) &&
+         same_bits(a.dPy, b.dPy) && same_bits(a.dPz, b.dPz) &&
+         same_bits(a.dL, b.dL);
+}
+
+// The operator over the cases, in the execution space of the packet kernels.
+std::vector<DiffusionExchange>
+device_exchanges(const std::vector<ExchangeCase> &cases) {
+  const int count = int(cases.size());
+  amrex::Gpu::DeviceVector<ExchangeCase> cases_dev(count);
+  amrex::Gpu::copy(amrex::Gpu::hostToDevice, cases.begin(), cases.end(),
+                   cases_dev.begin());
+  amrex::Gpu::DeviceVector<DiffusionExchange> staging(count);
+
+  const ExchangeCase *const in = cases_dev.data();
+  DiffusionExchange *const out = staging.data();
+  amrex::ParallelFor(count, [=] AMREX_GPU_DEVICE(int i) noexcept {
+    out[i] = diffusion_momentum_exchange(
+        in[i].tet, in[i].gm, exch_nu, in[i].n_f, in[i].f_free, in[i].atom,
+        in[i].r, in[i].u_phi, exch_N, in[i].pt_in, in[i].p_in);
+  });
+  amrex::Gpu::streamSynchronize(); // before cases_dev and staging go away
+
+  std::vector<DiffusionExchange> got(count);
+  amrex::Gpu::copy(amrex::Gpu::deviceToHost, staging.begin(), staging.end(),
+                   got.begin());
+  return got;
+}
+
+} // namespace
+
+void append_diffusion_exchange_rows(Battery &b) {
+  const LegsVertexData flat_data(legs_flat_coef);
+  const LegsVertexData curved_data(legs_curved_coef);
+  const VertexMetricGather flat = flat_data.gather();
+  const VertexMetricGather curved = curved_data.gather();
+  const std::vector<LegsFraction> fractions = legs_fractions();
+
+  const double v_static[3] = {0.0, 0.0, 0.0};
+  const double v_boost_a[3] = {0.3, -0.2, 0.4};
+  const double v_boost_b[3] = {-0.6, 0.5, 0.1};
+  const double v_curved[3] = {0.2, -0.1, 0.15};
+
+  // The scattering cells: flat and static, flat and boosted (two boosts),
+  // curved with a static and with a moving fluid.
+  const ExchangeCell cells[] = {exchange_cell(flat, legs_x_mid, v_static),
+                                exchange_cell(flat, legs_x_mid, v_boost_a),
+                                exchange_cell(flat, legs_x_mid, v_boost_b),
+                                exchange_cell(curved, legs_x_mid, v_static),
+                                exchange_cell(curved, legs_x_mid, v_curved)};
+  const int n_cells = int(sizeof cells / sizeof cells[0]);
+  const int first_curved = 3;
+
+  // The fixtures are what they claim to be: the flat static tetrad is the
+  // identity frame (u = (1, 0, 0, 0)), the others are not, and the incoming
+  // momentum has fluid-frame energy nu.
+  bool fixtures = same_bits(cells[0].fl.u4[0], 1.0) &&
+                  same_bits(cells[0].fl.u4[1], 0.0) &&
+                  same_bits(cells[0].fl.u4[2], 0.0) &&
+                  same_bits(cells[0].fl.u4[3], 0.0);
+  for (int ic = 0; ic < n_cells; ++ic) {
+    const ExchangeCell &c = cells[ic];
+    if (ic > 0)
+      fixtures = fixtures && !same_bits(c.fl.u4[0], 1.0);
+    fixtures = fixtures &&
+               detail::approx_eq(fluid_frame_energy(c.fl.alpha, c.fl.beta,
+                                                    c.p_in, c.pt_in, c.fl.u4),
+                                 exch_nu, detail::rtol_machine);
+  }
+
+  // Row 235 — nu recovery: -p.u of the outgoing momentum, with the u^mu and
+  // the lapse and shift of the scattering cell, is nu to 1e-14 relative, on
+  // every cell, over the fraction (atom included), n_f and (r, u_phi)
+  // sweeps.
+  {
+    bool ok = fixtures;
+    int n = 0;
+    for (const ExchangeCell &c : cells)
+      for (const LegsFraction &fr : fractions)
+        for (const auto &uu : legs_draws)
+          for (const double r : exch_r)
+            for (const double u : exch_u_phi) {
+              const DiffusionExchange x = exchange_of(
+                  c, fluid_frame_direction(uu[0], uu[1]), fr.f, fr.atom, r, u);
+              const double p_cov[3] = {x.p_out.px, x.p_out.py, x.p_out.pz};
+              const double nu_back = fluid_frame_energy(
+                  c.fl.alpha, c.fl.beta, p_cov, x.p_out.pt, c.fl.u4);
+              ok = ok &&
+                   detail::approx_eq(nu_back, exch_nu, detail::rtol_machine);
+              ++n;
+            }
+    b.add_boolean("diffusion.exchange.nu_preserved", ok && n > 0);
+  }
+
+  // Row 236 — null closure: the outgoing p^t is sqrt(gamma^{ij} p_i p_j) /
+  // alpha of the outgoing p_i, and alpha^2 (p^t)^2 = gamma^{ij} p_i p_j, to
+  // 1e-14 relative, with the inverse metric of the scattering cell; same
+  // sweeps.
+  {
+    bool ok = fixtures;
+    int n = 0;
+    for (const ExchangeCell &c : cells)
+      for (const LegsFraction &fr : fractions)
+        for (const auto &uu : legs_draws)
+          for (const double r : exch_r)
+            for (const double u : exch_u_phi) {
+              const DiffusionExchange x = exchange_of(
+                  c, fluid_frame_direction(uu[0], uu[1]), fr.f, fr.atom, r, u);
+              const double pt = p_t_closure(x.p_out.px, x.p_out.py, x.p_out.pz,
+                                            c.gu, c.fl.alpha);
+              const double n2 =
+                  momentum_norm2(c.gu, x.p_out.px, x.p_out.py, x.p_out.pz);
+              ok = ok && x.p_out.pt > 0.0 &&
+                   detail::approx_eq(pt, x.p_out.pt, detail::rtol_machine) &&
+                   detail::approx_eq(c.fl.alpha * c.fl.alpha * x.p_out.pt *
+                                         x.p_out.pt,
+                                     n2, 2.0 * detail::rtol_machine);
+              ++n;
+            }
+    b.add_boolean("diffusion.exchange.null_closure", ok && n > 0);
+  }
+
+  // Row 237 — the atom pin: with the atom flag the outgoing momentum is the
+  // tetrad transform of nu (1, n_f), bitwise, and cos(theta2) is the literal
+  // 1, whatever f_free, r and u_phi come with the flag, on every cell and
+  // every axis (poles included). Read back in the fluid frame it is
+  // nu (1, n_f) to 1e-14; on the flat static cell it is nu n_f itself with
+  // p^t = nu, exactly. The pin is keyed on the flag: a continuous-branch f_free = 1
+  // gives another momentum.
+  {
+    bool ok = fixtures;
+    int n = 0;
+    bool flagless_differs = true;
+    for (int ic = 0; ic < n_cells; ++ic) {
+      const ExchangeCell &c = cells[ic];
+      for (const UnitVector3 &n_f : momentum_axes()) {
+        const CoordinateMomentum want =
+            transform_to_coordinate_frame(c.fl.tet, c.fl.gm, exch_nu, n_f);
+        const double nv[3] = {n_f.x, n_f.y, n_f.z};
+        for (const double f : {1.0, 0.25, 0.0})
+          for (const double r : {0.0, two_m53, 0.5, 1.0 - two_m53})
+            for (const double u : {0.0, 0.25, 0.6, 1.0 - two_m53}) {
+              const DiffusionExchange x = exchange_of(c, n_f, f, true, r, u);
+              ok = ok && same_momentum_bits(x.p_out, want) &&
+                   same_bits(x.cos_theta2, 1.0);
+              double pf[4];
+              fluid_frame_components(c.fl, x.p_out, pf);
+              ok = ok && std::fabs(pf[0] - exch_nu) <= tol_closed * exch_nu;
+              for (int d = 0; d < 3; ++d)
+                ok = ok && std::fabs(pf[d + 1] - exch_nu * nv[d]) <=
+                               tol_closed * exch_nu;
+              // Value-exact (==, not bitwise: a zero component of n_f may
+              // carry either sign).
+              if (ic == 0)
+                ok = ok && x.p_out.pt == exch_nu &&
+                     x.p_out.px == exch_nu * n_f.x &&
+                     x.p_out.py == exch_nu * n_f.y &&
+                     x.p_out.pz == exch_nu * n_f.z;
+              ++n;
+            }
+        const DiffusionExchange cont =
+            exchange_of(c, n_f, 1.0, false, 0.5, 0.3);
+        flagless_differs = flagless_differs &&
+                           !same_momentum_bits(cont.p_out, want) &&
+                           cont.cos_theta2 < 1.0;
+      }
+    }
+    b.add_boolean("diffusion.exchange.atom_pin",
+                  ok && flagless_differs && n > 0);
+  }
+
+  // Row 238 — one effective scattering: the exchange is, field for field and
+  // bitwise, scattering_delta of the incoming (p^t, p_i) and an outgoing
+  // momentum computed here from the direction law and the transform (in
+  // first, out second), which is also the operator's p_out and cos(theta2),
+  // bitwise; it is N (p_out - p_in) retyped, to 1e-14; dL is exactly 0; it
+  // is linear in the weight. On the atom with p_in not along n_f the
+  // exchange is not zero (the momentum the legs pushed along n_f is not what
+  // is tallied), and with p_in the transform of n_f itself it is exactly
+  // zero. The operator has no writable weight and no species: both are
+  // unchanged by construction (static_assert on the signature).
+  {
+    bool ok = fixtures;
+    int n = 0, n_atom = 0;
+    for (const ExchangeCell &c : cells)
+      for (const LegsFraction &fr : fractions)
+        for (const auto &uu : legs_draws) {
+          const UnitVector3 n_f = fluid_frame_direction(uu[0], uu[1]);
+          for (const double r : exch_r)
+            for (const double u : exch_u_phi) {
+              const DiffusionExchange x =
+                  exchange_of(c, n_f, fr.f, fr.atom, r, u);
+              const DiffusionMomentum m =
+                  diffusion_momentum_direction(n_f, fr.f, fr.atom, r, u);
+              const CoordinateMomentum out = transform_to_coordinate_frame(
+                  c.fl.tet, c.fl.gm, exch_nu, m.n_out);
+              const LedgerDelta want =
+                  scattering_delta(exch_N, c.pt_in, c.p_in[0], c.p_in[1],
+                                   c.p_in[2], out.pt, out.px, out.py, out.pz);
+              ok = ok && same_momentum_bits(x.p_out, out) &&
+                   same_bits(x.cos_theta2, m.cos_theta2) &&
+                   same_delta_bits(x.delta, want) &&
+                   same_bits(x.delta.dL, 0.0);
+
+              const double scale = tol_closed * exch_N * exch_nu;
+              ok = ok &&
+                   std::fabs(x.delta.dPt - exch_N * (out.pt - c.pt_in)) <=
+                       scale &&
+                   std::fabs(x.delta.dPx - exch_N * (out.px - c.p_in[0])) <=
+                       scale &&
+                   std::fabs(x.delta.dPy - exch_N * (out.py - c.p_in[1])) <=
+                       scale &&
+                   std::fabs(x.delta.dPz - exch_N * (out.pz - c.p_in[2])) <=
+                       scale;
+
+              // Twice the weight: twice the exchange, exactly.
+              const DiffusionExchange x2 = diffusion_momentum_exchange(
+                  c.fl.tet, c.fl.gm, exch_nu, n_f, fr.f, fr.atom, r, u,
+                  2.0 * exch_N, c.pt_in, c.p_in);
+              ok = ok && same_momentum_bits(x2.p_out, x.p_out) &&
+                   same_bits(x2.delta.dPt, 2.0 * x.delta.dPt) &&
+                   same_bits(x2.delta.dPx, 2.0 * x.delta.dPx) &&
+                   same_bits(x2.delta.dPy, 2.0 * x.delta.dPy) &&
+                   same_bits(x2.delta.dPz, 2.0 * x.delta.dPz) &&
+                   same_bits(x2.delta.dL, 0.0);
+
+              if (fr.atom) {
+                const double big = 1e-3 * exch_N * exch_nu;
+                ok = ok && (std::fabs(x.delta.dPx) > big ||
+                            std::fabs(x.delta.dPy) > big ||
+                            std::fabs(x.delta.dPz) > big);
+                // p_in along n_f: no exchange at all.
+                const CoordinateMomentum along = transform_to_coordinate_frame(
+                    c.fl.tet, c.fl.gm, exch_nu, n_f);
+                const double p_along[3] = {along.px, along.py, along.pz};
+                const DiffusionExchange none = diffusion_momentum_exchange(
+                    c.fl.tet, c.fl.gm, exch_nu, n_f, fr.f, true, r, u, exch_N,
+                    along.pt, p_along);
+                ok = ok && none.delta.dPt == 0.0 && none.delta.dPx == 0.0 &&
+                     none.delta.dPy == 0.0 && none.delta.dPz == 0.0 &&
+                     same_bits(none.delta.dL, 0.0);
+                ++n_atom;
+              }
+              ++n;
+            }
+        }
+    b.add_boolean("diffusion.exchange.one_scattering",
+                  ok && n > 0 && n_atom > 0);
+  }
+
+  // Row 239 — the operator in a device kernel agrees with the host: p_out
+  // and the exchange to 1e-12 of their scale (the math libraries and the
+  // contraction of the transform differ), cos(theta2) to 1e-12 and the
+  // literal 1 on the atom, dL exactly 0.
+  {
+    std::vector<ExchangeCase> cases;
+    for (const ExchangeCell &c : cells)
+      for (const LegsFraction &fr : fractions)
+        for (const auto &uu : legs_draws)
+          for (const double r : exch_r)
+            for (const double u : exch_u_phi) {
+              ExchangeCase k{};
+              k.tet = c.fl.tet;
+              k.gm = c.fl.gm;
+              k.n_f = fluid_frame_direction(uu[0], uu[1]);
+              k.f_free = fr.f;
+              k.atom = fr.atom;
+              k.r = r;
+              k.u_phi = u;
+              k.pt_in = c.pt_in;
+              for (int d = 0; d < 3; ++d)
+                k.p_in[d] = c.p_in[d];
+              cases.push_back(k);
+            }
+    const std::vector<DiffusionExchange> dev = device_exchanges(cases);
+    bool ok = fixtures && dev.size() == cases.size() && !cases.empty();
+    const double tol_p = tol_rtilde * exch_nu;
+    const double tol_d = tol_rtilde * exch_N * exch_nu;
+    for (std::size_t i = 0; ok && i < cases.size(); ++i) {
+      const ExchangeCase &k = cases[i];
+      const DiffusionExchange h = diffusion_momentum_exchange(
+          k.tet, k.gm, exch_nu, k.n_f, k.f_free, k.atom, k.r, k.u_phi, exch_N,
+          k.pt_in, k.p_in);
+      const DiffusionExchange &g = dev[i];
+      ok = std::fabs(g.p_out.pt - h.p_out.pt) <= tol_p &&
+           std::fabs(g.p_out.px - h.p_out.px) <= tol_p &&
+           std::fabs(g.p_out.py - h.p_out.py) <= tol_p &&
+           std::fabs(g.p_out.pz - h.p_out.pz) <= tol_p &&
+           std::fabs(g.delta.dPt - h.delta.dPt) <= tol_d &&
+           std::fabs(g.delta.dPx - h.delta.dPx) <= tol_d &&
+           std::fabs(g.delta.dPy - h.delta.dPy) <= tol_d &&
+           std::fabs(g.delta.dPz - h.delta.dPz) <= tol_d &&
+           same_bits(g.delta.dL, 0.0) &&
+           std::fabs(g.cos_theta2 - h.cos_theta2) <= tol_rtilde &&
+           (!k.atom || same_bits(g.cos_theta2, 1.0));
+    }
+    b.add_boolean("diffusion.exchange.device_host_agreement", ok);
   }
 }
 

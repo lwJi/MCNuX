@@ -126,6 +126,7 @@ void append_diffusion_rows(Battery &b);           // rows 204..215
 void append_diffusion_momentum_rows(Battery &b);  // rows 216..226
 void append_diffusion_uniforms_rows(Battery &b);  // row 227
 void append_diffusion_legs_rows(Battery &b);      // rows 228..234
+void append_diffusion_exchange_rows(Battery &b);  // rows 235..239
 
 } // namespace MCNuX
 

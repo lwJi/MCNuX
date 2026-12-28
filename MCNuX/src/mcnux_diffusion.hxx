@@ -50,8 +50,37 @@
 // position update of [MCNX-TRP-09] is diffusion_legs() of
 // mcnux_diffusion_legs.hxx (which includes this header, and is not called
 // from the loop either); the diffusion episode itself ([MCNX-TRP-06],
-// [MCNX-TRP-07], and the tetrad transform and tally of [MCNX-TRP-10]) is
-// later work.
+// [MCNX-TRP-07]: the hand-off, the draws and the call site) is later work.
+//
+// OUTGOING MOMENTUM AND EXCHANGE ([MCNX-TRP-10] :313-321). The operator
+// diffusion_momentum_exchange() composes three existing pieces and adds no
+// formula of its own: the direction law above, the [MCNX-PKT-04] tetrad
+// transform of nu (1, n_out) (transform_to_coordinate_frame of
+// mcnux_tetrad.hxx) and the ledger's scattering row (scattering_delta of
+// mcnux_srcterms.hxx, specs/hydro-coupling-source-terms.md:117):
+//   p_out = T(tetrad, metric; nu, n_out)        -> (p^t, p_i)
+//   delta = N (p_out - p_in), dL = 0            one effective scattering
+// The tetrad and the metric are the PINNED ones of the scattering cell (the
+// frozen episode kinematics, :206-210), built by the caller and passed in;
+// the nu-recovery and null identities hold against that metric and that
+// four-velocity only, never against a metric gathered where the legs left
+// the packet. The operator writes no packet state and takes no weight it
+// could change and no species at all: the caller overwrites p with p_out
+// after the delta is formed (as the discrete scatter site does), and weight
+// and species are untouched by construction. It does not read the outcome of
+// the position legs; whether an episode whose legs left the excursion bound
+// or the domain deposits its exchange is the caller's decision.
+//
+// READING TAKEN (an inference from the spec text, not spec text; the spec
+// says only that the net exchange of the episode is one effective
+// scattering): p_in is the momentum the packet ENTERED the episode with,
+// together with its own p^t — at the future call site, the outgoing momentum
+// of the scattering that triggered the hand-off, at the scattering cell. It
+// is NOT the momentum the free-streaming leg leaves behind: geodesic
+// propagation is not a fluid exchange (hydro-coupling-source-terms.md:119),
+// so the tally carries no push term, and the packet's final momentum is the
+// redrawn p_out, not the pushed one. p_in and its p^t are explicit arguments
+// so that this choice is made, and can be changed, at the call site alone.
 //
 // The displacement functions are not constexpr (std::erf, std::erfc,
 // std::exp, std::expm1, std::sqrt), so their checks are runtime rows 204..215
@@ -59,7 +88,8 @@
 // law only B(f_free) is constexpr (its 21 nodes and its clamp are
 // static_asserted at the end); the polar-angle law and the direction
 // (std::pow, std::sqrt, std::sin, std::cos) are checked by runtime rows
-// 216..226. The remaining static_asserts pin the layouts and the signatures.
+// 216..226; the outgoing-momentum operator by runtime rows 235..239. The
+// remaining static_asserts pin the layouts and the signatures.
 //
 // Deliberately free of cctk.h, AMReX, and CarpetX includes.
 // ---------------------------------------------------------------------------
@@ -67,6 +97,7 @@
 #ifndef MCNUX_DIFFUSION_HXX
 #define MCNUX_DIFFUSION_HXX
 
+#include "mcnux_srcterms.hxx" // LedgerDelta, scattering_delta
 #include "mcnux_tetrad.hxx"
 #include "mcnux_units.hxx"
 
@@ -329,9 +360,46 @@ diffusion_momentum_direction(const UnitVector3 &n_f, double f_free, bool atom,
   return m;
 }
 
+// The outgoing momentum of one diffusion episode and its exchange.
+struct DiffusionExchange {
+  CoordinateMomentum p_out; // p^t and the lower p_i the packet is left with
+  double cos_theta2;        // n_out . n_f of the direction law
+  LedgerDelta delta;        // N (p_out - p_in), dL = 0: one scattering
+};
+
+// The [MCNX-TRP-10] outgoing momentum and exchange of one packet (see
+// OUTGOING MOMENTUM AND EXCHANGE at the top of this file).
+//
+//   tet, gm         the pinned tetrad of the scattering cell and the
+//                   spacetime metric it was built on
+//   nu              the fluid-frame energy (unchanged by the episode)
+//   n_f             the free-streaming direction (the n_f the legs return)
+//   f_free, atom    of diffusion_displacement(); the atom is keyed on the
+//                   flag alone
+//   r, u_phi        the raw draws k = 3, 4 of [MCNX-TRP-07]
+//   N               the packet weight
+//   pt_in, p_in     the incoming p^t and lower p_i (see READING TAKEN)
+//
+// Nothing is drawn and nothing is written through an argument.
+MCNUX_HOST_DEVICE inline DiffusionExchange
+diffusion_momentum_exchange(const Tetrad &tet, const SpacetimeMetric &gm,
+                            double nu, const UnitVector3 &n_f, double f_free,
+                            bool atom, double r, double u_phi, double N,
+                            double pt_in, const double p_in[3]) noexcept {
+  const DiffusionMomentum m =
+      diffusion_momentum_direction(n_f, f_free, atom, r, u_phi);
+  DiffusionExchange x{};
+  x.p_out = transform_to_coordinate_frame(tet, gm, nu, m.n_out);
+  x.cos_theta2 = m.cos_theta2;
+  x.delta = scattering_delta(N, pt_in, p_in[0], p_in[1], p_in[2], x.p_out.pt,
+                             x.p_out.px, x.p_out.py, x.p_out.pz);
+  return x;
+}
+
 // ---------------------------------------------------------------------------
 // Compile-time checks. The displacement law is checked at runtime (rows
-// 204..215), the momentum law beyond its table at runtime (rows 216..226).
+// 204..215), the momentum law beyond its table at runtime (rows 216..226),
+// the outgoing momentum and exchange at runtime (rows 235..239).
 // ---------------------------------------------------------------------------
 
 static_assert(std::is_trivially_copyable<DiffusionDisplacement>::value,
@@ -359,6 +427,23 @@ static_assert(
                                        double, double) noexcept>::value,
     "[MCNX-TRP-10] the momentum direction takes n_f, f_free, the atom flag "
     "and the two draws r and u_phi, and nothing else");
+
+static_assert(std::is_trivially_copyable<DiffusionExchange>::value,
+              "[MCNX-TRP-10] DiffusionExchange must be trivially copyable "
+              "(returned from and stored by device kernels)");
+
+// No generator, no species, and nothing writable: the pinned tetrad and
+// metric, nu, the axis, f_free, the atom flag, the two draws, the weight and
+// the incoming momentum, all by value or by const reference. No overloads.
+static_assert(
+    std::is_same<decltype(&diffusion_momentum_exchange),
+                 DiffusionExchange (*)(const Tetrad &, const SpacetimeMetric &,
+                                       double, const UnitVector3 &, double,
+                                       bool, double, double, double, double,
+                                       const double *) noexcept>::value,
+    "[MCNX-TRP-10] the outgoing-momentum operator takes the pinned tetrad "
+    "and metric, nu, n_f, f_free, the atom flag, the draws r and u_phi, the "
+    "weight and the incoming (p^t, p_i), all read-only, and nothing else");
 
 // The 21 tabulated values B_i = B(0.05 i), exactly, at nodes formed as i/20.
 static_assert(diffusion_B(0 / 20.0) == 1000.0 &&
