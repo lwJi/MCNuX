@@ -52,6 +52,12 @@
 # The table-load, table-interaction, table-emission and table-relabeling cases
 # need the production tables under $HOME/Datas/wl_tables (agent_scripts/sandbox/setup.sh), except for
 # the missing-file abort; without them (CI) the rest is reported as skipped.
+# The summary states how many cases (distinct gate parfiles) were run and how
+# many were skipped. With MCNX_GATE_STRICT=yes a skipped case is a failure: the
+# script names each skipped case on stderr and exits nonzero. The switch is off
+# by default (any value other than "yes"), because CI has no tables and must
+# still pass on the cases it can run; with the tables present it changes
+# nothing.
 #
 # This cannot be a Cactus regression test (specs/verification-suite-design.md:
 # a deliberately-aborting run would be scored as a failure by the harness), so
@@ -78,9 +84,20 @@ fi
 
 mkdir -p "$outdir"
 rc=0
+strict="${MCNX_GATE_STRICT:-no}"
+
+# The cases run so far: each gate parfile once, however often it is launched
+# (check_repeatable runs its parfile twice). Blank-separated, blank at both
+# ends. run_case must be called in this shell, never in a subshell or a
+# pipeline, or the record is lost.
+ran_cases=" "
 
 run_case() { # <name>; leaves output in $outdir/<name>.log, returns exit status
   local name="$1"
+  case "$ran_cases" in
+    *" $name "*) ;;
+    *) ran_cases="$ran_cases$name " ;;
+  esac
   ( cd "$CACTUSX" && "$exe" "$gates/$name.par" ) > "$outdir/$name.log" 2>&1
 }
 
@@ -575,6 +592,15 @@ done
 # abort needs no tables. The malformed cases pass a real table of the wrong
 # kind: valid HDF5, wrong structure.
 skipped=""
+# The cases that need the production tables: every parfile run in the
+# tables-present arm below and nowhere else. Maintained by hand against that
+# arm; the skip line, the skipped count and the strict-mode errors all derive
+# from this list.
+table_cases="table_load_emab_abort table_load_iso_abort table_load_ok
+  table_interactions_ok table_interactions_clamp_ok table_emission_ok
+  table_emission_nuebar_ok table_alpha_one_ok table_relabeled_ok
+  table_emission_clamp_ok"
+skipped_cases=""
 abort_case 'MCNuX::eos_table_path' \
   table_load_missing_abort 'MCNuX cannot load the EOS table: file is missing or unreadable (MCNuX::eos_table_path = ' \
   table_load_ok
@@ -724,12 +750,33 @@ if [ -r "$tables/wl-EOS-SFHo-15-25-50.h5" ] &&
   fi
 else
   skipped="; valid and malformed table loads, residency parity, table interactions, table emission and table relabeling skipped (no tables)"
-  echo "- table_load_emab_abort, table_load_iso_abort, table_load_ok, table_interactions_ok, table_interactions_clamp_ok, table_emission_ok, table_emission_nuebar_ok, table_alpha_one_ok, table_relabeled_ok, table_emission_clamp_ok: skipped (no tables in $tables)"
+  skipped_cases="$table_cases"
+  names=$(printf '%s, ' $skipped_cases)
+  echo "- ${names%, }: skipped (no tables in $tables)"
 fi
 
+# Strict mode: a skipped case fails the gate. Kept apart from the failures of
+# the cases that ran, whose logs explain nothing about a skip.
+n_run=$(set -- $ran_cases; echo $#)
+n_skipped=$(set -- $skipped_cases; echo $#)
+case_failed="$rc"
+strict_failed=0
+if [ "$strict" = yes ] && [ "$n_skipped" -gt 0 ]; then
+  for name in $skipped_cases; do
+    echo "✗ $name: skipped (no tables in $tables) with MCNX_GATE_STRICT=yes" >&2
+  done
+  strict_failed=1
+  rc=1
+fi
+
+echo "- gate cases: $n_run run, $n_skipped skipped"
+if [ "$case_failed" -ne 0 ]; then
+  echo "✗ gate paramcheck failed — logs: $outdir/<parfile name>.log" >&2
+fi
+if [ "$strict_failed" -ne 0 ]; then
+  echo "✗ gate paramcheck failed — MCNX_GATE_STRICT=yes and $n_skipped cases skipped: the production tables must be under \$HOME/Datas/wl_tables (agent_scripts/sandbox/setup.sh)" >&2
+fi
 if [ "$rc" -eq 0 ]; then
   echo "✓ gate paramcheck (MCNX-CTX-06, MCNX-INT-02, MCNX-GPU-05, MCNX-PKT-02, MCNX-HYD-05, MCNX-GPU-10, fixture collision, MCNX-GPU-08, MCNX-GPU-09, MCNX-GPU-11, MCNX-OPA-04, MCNX-PKT-03, MCNX-TRP-04, MCNX-TRP-05$skipped)"
-else
-  echo "✗ gate paramcheck failed — logs: $outdir/<parfile name>.log" >&2
 fi
 exit "$rc"
