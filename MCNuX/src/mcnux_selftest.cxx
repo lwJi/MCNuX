@@ -442,6 +442,37 @@
 //                                                 slot 14 predicate is set
 //                                                 exactly where a table
 //                                                 coefficient is not finite)
+// 204..207  diffusion.F.{zero, closed_form,
+//                         small_x_series,
+//                         nondecreasing}          [MCNX-TRP-08] (F(0) = 0;
+//                                                 F == erf(x) - (2/sqrt(pi))
+//                                                 x exp(-x^2) to 1e-14 at
+//                                                 pinned x; its small-x
+//                                                 series; monotone on a
+//                                                 pinned grid)
+// 208       diffusion.G.complement                [MCNX-TRP-08] (G == 1 - F,
+//                                                 relative accuracy in the
+//                                                 tail)
+// 209       diffusion.atom.exact                  [MCNX-TRP-08] (P >= 1 - p_ns
+//                                                 gives r_d == Dt'_rem and
+//                                                 f_free == 1 bitwise)
+// 210       diffusion.branch.threshold            [MCNX-TRP-08] (the branch is
+//                                                 the comparison P < 1 - p_ns
+//                                                 on the one draw)
+// 211..212  diffusion.invert.{bulk, tail}         [MCNX-TRP-08] (inverted r~
+//                                                 within 1e-12 absolute over
+//                                                 the pinned (kappa_s'
+//                                                 Dt'_rem, P) sweep)
+// 213       diffusion.causal_cap                  [MCNX-TRP-08] (r~ <= r~_max,
+//                                                 r_d <= Dt'_rem, f_free in
+//                                                 [0, 1] for every sweep P)
+// 214       diffusion.rtilde_roundtrip            [MCNX-TRP-08] (r~ == r_d
+//                                                 sqrt(3 kappa_s'/(4
+//                                                 Dt'_rem)) and f_free ==
+//                                                 r_d/Dt'_rem; machine tier)
+// 215       diffusion.device.host_agreement       [MCNX-TRP-08] (the sampler
+//                                                 in a device kernel agrees
+//                                                 with the host)
 //
 // Tiers, per specs/README.md and the tolerance discussion in mcnux_units.hxx:
 //   * exact   — pass requires a measured error of identically 0 (KATs, the
@@ -670,6 +701,13 @@ void run_battery(Battery &b) {
   // bitwise, analytic and tabulated, explicit and relabeled; and the flag
   // that makes a non-finite table coefficient fatal.
   append_provenance_rows(b);
+
+  // Rows 204..215 — the two-branch diffusion displacement law of
+  // specs/trapped-regime-treatment.md [MCNX-TRP-08] through
+  // mcnux_diffusion.hxx: the kernel F and its complement, the no-scatter
+  // atom, the single-draw branch, the continuous-branch inversion to 1e-12
+  // in r~, the causal cap, and the r~ <-> r_d round trip.
+  append_diffusion_rows(b);
 }
 
 // Size of the MCNuX::mcnux_selftest array as declared in interface.ccl.
