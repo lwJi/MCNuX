@@ -36,6 +36,12 @@ MCNuX::test_clamp_diag = yes
 MCNuX::test_synthetic_packets = no
 MCNuX::test_emission = yes
 
+# Diffusion-regime entry off ([MCNX-TRP-06], MCNuX::tau_diff): this run
+# predates the diffusion episode and is a pin of the discrete episode loop,
+# but its scattering depth kappa_s Dt_rem can exceed the default threshold 3.
+# No step reaches 1e30, so every scattering is followed by a sampling episode.
+MCNuX::tau_diff = 1.0e30
+
 # The diagnostic tables hold 8 packets for the whole run, so E_p sets the count:
 # at 1e49 MeV each step creates about 60 packets, at 4e50 the two steps create 3
 # each, at pairwise different positions and in several energy bins.

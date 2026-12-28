@@ -57,9 +57,11 @@
 #     lg_pass = 1 on every row of every iteration.
 #   * MCNuX::mcnux_event_log — the per-packet event log (one row per sampling
 #     episode of the step, sorted by packet key and event counter; see
-#     interactions-fixedseed.par). It logs nothing scheme-specific, so the
-#     relabeled leg must reproduce it: identical per-packet event sequences,
-#     drawn values included, are the [MCNX-TRP-05] obligation itself.
+#     interactions-fixedseed.par). It logs no relabeling fraction and no
+#     opacity, and its sampled channel times are those of the active law,
+#     which at alpha = 1 is this leg's bitwise, so the relabeled leg must
+#     reproduce it: identical per-packet event sequences, drawn values and
+#     sampled times included, are the [MCNX-TRP-05] obligation itself.
 # Fixed-seed re-runs reproduce every TSV bitwise ([MCNX-RNG-06]).
 #
 # ODESolvers must be active: ADMBaseX and HydroBaseX initial data are both

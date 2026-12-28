@@ -44,7 +44,7 @@ constexpr double selftest_rel_error(double got, double want) noexcept {
 // cross-checked against the interface.ccl array size in mcnux_selftest.cxx.
 class Battery {
 public:
-  static constexpr int capacity = 256;
+  static constexpr int capacity = 512;
 
   void add_boolean(const char *name, bool ok) { add(name, ok ? 0.0 : 1.0, ok); }
 
@@ -121,6 +121,14 @@ void append_table_emission_rows(Battery &b); // rows 192..193
 void append_ledger_packet_scale_rows(Battery &b); // rows 194..195
 void append_elastic_rate_rows(Battery &b);        // rows 196..197
 void append_excursion_rows(Battery &b);           // row 198
+void append_provenance_rows(Battery &b);          // rows 199..203
+void append_diffusion_rows(Battery &b);           // rows 204..215
+void append_diffusion_momentum_rows(Battery &b);  // rows 216..226
+void append_diffusion_uniforms_rows(Battery &b);  // row 227
+void append_diffusion_legs_rows(Battery &b);      // rows 228..234
+void append_diffusion_exchange_rows(Battery &b);  // rows 235..239
+void append_fluid_normalization_rows(Battery &b); // rows 240..246
+void append_tmunu_rows(Battery &b);               // rows 247..250
 
 } // namespace MCNuX
 

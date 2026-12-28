@@ -428,6 +428,195 @@
 //                                                 index or position is a
 //                                                 violation in its own
 //                                                 direction, never within)
+// 199..200  provenance.analytic.{explicit,
+//                           relabeled}          [MCNX-INT-05] (event-side
+//                                                 kappa_a, kappa_s ==
+//                                                 coefficient-interface value,
+//                                                 bitwise; primed under the
+//                                                 relabeled scheme, alpha < 1
+//                                                 and alpha = 1 both met)
+// 201..202  provenance.table.{explicit,
+//                           relabeled}          [MCNX-INT-05] (the same on
+//                                                 the synthetic tables)
+// 203       provenance.nonfinite_flag             [MCNX-INT-05] (the audit
+//                                                 slot 14 predicate is set
+//                                                 exactly where a table
+//                                                 coefficient is not finite)
+// 204..207  diffusion.F.{zero, closed_form,
+//                         small_x_series,
+//                         nondecreasing}          [MCNX-TRP-08] (F(0) = 0;
+//                                                 F == erf(x) - (2/sqrt(pi))
+//                                                 x exp(-x^2) to 1e-14 at
+//                                                 pinned x; its small-x
+//                                                 series; monotone on a
+//                                                 pinned grid)
+// 208       diffusion.G.complement                [MCNX-TRP-08] (G == 1 - F,
+//                                                 relative accuracy in the
+//                                                 tail)
+// 209       diffusion.atom.exact                  [MCNX-TRP-08] (P >= 1 - p_ns
+//                                                 gives r_d == Dt'_rem and
+//                                                 f_free == 1 bitwise)
+// 210       diffusion.branch.threshold            [MCNX-TRP-08] (the branch is
+//                                                 the comparison P < 1 - p_ns
+//                                                 on the one draw)
+// 211..212  diffusion.invert.{bulk, tail}         [MCNX-TRP-08] (inverted r~
+//                                                 within 1e-12 absolute over
+//                                                 the pinned (kappa_s'
+//                                                 Dt'_rem, P) sweep)
+// 213       diffusion.causal_cap                  [MCNX-TRP-08] (r~ <= r~_max,
+//                                                 r_d <= Dt'_rem, f_free in
+//                                                 [0, 1] for every sweep P)
+// 214       diffusion.rtilde_roundtrip            [MCNX-TRP-08] (r~ == r_d
+//                                                 sqrt(3 kappa_s'/(4
+//                                                 Dt'_rem)) and f_free ==
+//                                                 r_d/Dt'_rem; machine tier)
+// 215       diffusion.device.host_agreement       [MCNX-TRP-08] (the sampler
+//                                                 in a device kernel agrees
+//                                                 with the host)
+// 216..218  diffusion.B.{nodes, interpolation,
+//                         clamp_monotone}         [MCNX-TRP-10] (B(0.05 i) ==
+//                                                 the 21 tabulated values
+//                                                 bitwise; the linear
+//                                                 interpolant between nodes
+//                                                 to 1e-14; f_free clamped
+//                                                 to [0, 1], B > 1 and
+//                                                 non-increasing)
+// 219..220  diffusion.cos_theta2.{law, range}     [MCNX-TRP-10] (cos theta2
+//                                                 == B - (1 + B) ((B - 1)/
+//                                                 (B + 1))^r to 1e-14 at
+//                                                 pinned (f_free, r); finite
+//                                                 and in [-1, 1] over a
+//                                                 grid)
+// 221       diffusion.momentum.atom_exact         [MCNX-TRP-10] (atom: cos
+//                                                 theta2 == 1 and n_out ==
+//                                                 n_f bitwise for every r,
+//                                                 including r = 0)
+// 222..223  diffusion.momentum.{unit_norm,
+//                                polar_angle}     [MCNX-TRP-10] (|n_out| == 1
+//                                                 and n_out . n_f == cos
+//                                                 theta2 to 1e-14)
+// 224       diffusion.momentum.azimuth_convention [MCNX-TRP-10] (phi2 is
+//                                                 measured from e1 towards
+//                                                 e2 of the documented
+//                                                 basis)
+// 225       diffusion.momentum.nonatom_f1         [MCNX-TRP-10] (f_free == 1
+//                                                 without the atom flag
+//                                                 samples B_20: it is not
+//                                                 the pin)
+// 226       diffusion.momentum.device_host_agreement
+//                                                 [MCNX-TRP-10] (the
+//                                                 direction in a device
+//                                                 kernel agrees with the
+//                                                 host)
+// 227       diffusion.rng.draw_map                [MCNX-TRP-07] (a diffusion
+//                                                 episode steps e by 1 and
+//                                                 draws exactly u(S, q, e,
+//                                                 k), k = 0..4, in the
+//                                                 order P, cos theta_f,
+//                                                 phi_f, r, phi_2)
+// 228       diffusion.legs.time_split_exact       [MCNX-TRP-09] (the two leg
+//                                                 durations sum to Dt_rem
+//                                                 bitwise over the pinned
+//                                                 f_free sweep; the atom
+//                                                 has no advection time)
+// 229       diffusion.legs.flat_static            [MCNX-TRP-09] (flat, static
+//                                                 fluid: no advection, the
+//                                                 displacement is t_free
+//                                                 n_f)
+// 230       diffusion.legs.flat_boosted           [MCNX-TRP-09] (flat, moving
+//                                                 fluid: advection by
+//                                                 (u^i/u^t) t_adv, then a
+//                                                 unit-speed line along
+//                                                 the mapped momentum)
+// 231       diffusion.legs.atom_pure_geodesic     [MCNX-TRP-09] (the atom is
+//                                                 the plain geodesic push
+//                                                 over Dt_rem, bitwise,
+//                                                 on a curved fixture)
+// 232       diffusion.legs.pure_advection         [MCNX-TRP-09] (r_d = 0:
+//                                                 x + (u^i/u^t) Dt_rem to
+//                                                 1e-14, no free leg)
+// 233       diffusion.legs.causal_cap             [MCNX-TRP-09] (flat: the
+//                                                 displacement never
+//                                                 exceeds Dt_rem)
+// 234       diffusion.legs.excursion_outcome      [MCNX-TRP-09],
+//                                                 [MCNX-GPU-05] (a leg
+//                                                 leaving the excursion
+//                                                 bound or the domain
+//                                                 returns that outcome)
+// 235       diffusion.exchange.nu_preserved       [MCNX-TRP-10],
+//                                                 [MCNX-INT-04] (-p.u of
+//                                                 the outgoing momentum is
+//                                                 nu to 1e-14: flat static,
+//                                                 boosted, curved)
+// 236       diffusion.exchange.null_closure       [MCNX-TRP-10],
+//                                                 [MCNX-GEO-02] (the
+//                                                 outgoing p^t is the null
+//                                                 closure of its p_i to
+//                                                 1e-14, same fixtures)
+// 237       diffusion.exchange.atom_pin           [MCNX-TRP-10] (the atom:
+//                                                 momentum along n_f,
+//                                                 bitwise, cos(theta2) = 1,
+//                                                 keyed on the flag)
+// 238       diffusion.exchange.one_scattering     [MCNX-TRP-10],
+//                                                 [MCNX-HYD-02] (the
+//                                                 exchange is
+//                                                 scattering_delta of the
+//                                                 in/out pair, bitwise;
+//                                                 dL = 0)
+// 239       diffusion.exchange.device_host_agreement [MCNX-TRP-10] (the
+//                                                 operator in a device
+//                                                 kernel agrees with the
+//                                                 host)
+// 240       fluid.u.norm_flat_static              packet-representation-
+//                                                 and-sampling.md u^mu
+//                                                 normalization clause
+//                                                 (flat, v = 0:
+//                                                 u = (1,0,0,0) and
+//                                                 g(u,u) = -1 exactly,
+//                                                 check accepts)
+// 241       fluid.u.norm_flat_boosted             same clause (flat,
+//                                                 W != 1: g(u,u) = -1 and
+//                                                 alpha u^t = independent
+//                                                 W at 1e-14, accepts)
+// 242       fluid.u.norm_curved_static            same clause (non-flat
+//                                                 alpha, beta, gamma,
+//                                                 v = 0: g(u,u) = -1 at
+//                                                 1e-14, accepts)
+// 243       fluid.u.norm_curved_boosted           same clause (non-flat,
+//                                                 W != 1: g(u,u) = -1 and
+//                                                 alpha u^t = independent
+//                                                 W at 1e-14, accepts)
+// 244       fluid.u.superluminal_rejected         same clause (v^2 = 1
+//                                                 exactly and v^2 > 1, flat
+//                                                 and non-flat: the check
+//                                                 refuses the lift)
+// 245       fluid.u.nonfinite_rejected            same clause (NaN / +-inf
+//                                                 velocity component, NaN
+//                                                 or zero lapse, NaN
+//                                                 metric: refused)
+// 246       fluid.u.subluminal_accepted           same clause (v^2 just
+//                                                 below 1, large finite W:
+//                                                 accepted, no false
+//                                                 positive)
+// 247       tmunu.q.one_packet                    [MCNX-HYD-06] (one
+//                                                 packet in one cell on
+//                                                 Minkowski: q_{mu nu} =
+//                                                 N p_mu p_nu / (sqrt(gamma)
+//                                                 alpha p^t dV), all ten
+//                                                 components at 1e-14)
+// 248       tmunu.vertex.uniform                  [MCNX-HYD-06] (a uniform
+//                                                 q gives eT(v) = q exactly
+//                                                 at every interior vertex)
+// 249       tmunu.vertex.linear                   [MCNX-HYD-06] (a q linear
+//                                                 in the coordinates is
+//                                                 reproduced at vertices:
+//                                                 dyadic exactly,
+//                                                 non-dyadic at 1e-14)
+// 250       tmunu.vertex.total_identity           [MCNX-HYD-06] (sum over
+//                                                 vertices of the 8-point
+//                                                 average = sum over cells
+//                                                 of q at 1e-14, periodic
+//                                                 block)
 //
 // Tiers, per specs/README.md and the tolerance discussion in mcnux_units.hxx:
 //   * exact   — pass requires a measured error of identically 0 (KATs, the
@@ -648,6 +837,63 @@ void run_battery(Battery &b) {
   // mcnux_excursion.hxx. It is checked here and not by a static_assert
   // because the device compilers do not constant-evaluate NaN operands.
   append_excursion_rows(b);
+
+  // Rows 199..203 — the coefficient provenance of
+  // specs/neutrino-matter-interactions.md [MCNX-INT-05] through
+  // episode_coefficients() of mcnux_advance.hxx: the opacities handed to the
+  // event-side draws equal the coefficient interface at the episode cell,
+  // bitwise, analytic and tabulated, explicit and relabeled; and the flag
+  // that makes a non-finite table coefficient fatal.
+  append_provenance_rows(b);
+
+  // Rows 204..215 — the two-branch diffusion displacement law of
+  // specs/trapped-regime-treatment.md [MCNX-TRP-08] through
+  // mcnux_diffusion.hxx: the kernel F and its complement, the no-scatter
+  // atom, the single-draw branch, the continuous-branch inversion to 1e-12
+  // in r~, the causal cap, and the r~ <-> r_d round trip.
+  append_diffusion_rows(b);
+
+  // Rows 216..226 — the correlated-momentum law of
+  // specs/trapped-regime-treatment.md [MCNX-TRP-10] through
+  // mcnux_diffusion.hxx: the 21-value B table and its linear interpolant,
+  // the polar-angle law, the atom pin, and the outgoing unit direction about
+  // the free-streaming direction.
+  append_diffusion_momentum_rows(b);
+
+  // Row 227 — the diffusion-episode draw map of
+  // specs/trapped-regime-treatment.md [MCNX-TRP-07] through
+  // diffusion_uniforms of mcnux_interactions.hxx: one counter step and the
+  // five unconditional draws, on the host and in a device kernel.
+  append_diffusion_uniforms_rows(b);
+
+  // Rows 228..234 — the two-leg position update of
+  // specs/trapped-regime-treatment.md [MCNX-TRP-09] through diffusion_legs
+  // of mcnux_diffusion_legs.hxx: the exact time split, the advection and
+  // free-streaming displacements on flat and curved vertex data, the atom
+  // and r_d = 0 limits, the causal cap, and the excursion outcomes.
+  append_diffusion_legs_rows(b);
+
+  // Rows 235..239 — the outgoing momentum and exchange of a diffusion
+  // episode, specs/trapped-regime-treatment.md [MCNX-TRP-10], through
+  // diffusion_momentum_exchange of mcnux_diffusion.hxx: nu recovery and the
+  // null closure on flat-static, boosted and curved fixtures, the atom pin,
+  // and the exchange as one effective scattering.
+  append_diffusion_exchange_rows(b);
+
+  // Rows 240..246 — the u^mu normalization check at consumption,
+  // specs/packet-representation-and-sampling.md ("Conventions restated"),
+  // through valencia_four_velocity and four_velocity_is_normalizable of
+  // mcnux_fluid.hxx: g_munu u^mu u^nu = -1 for static and boosted states on
+  // flat and non-flat metrics, and the detection of superluminal and
+  // non-finite velocities (runtime rows: no NaN ever enters constexpr code).
+  append_fluid_normalization_rows(b);
+
+  // Rows 247..250 — the Tmunu closed forms of
+  // specs/hydro-coupling-source-terms.md [MCNX-HYD-06] through the pure
+  // estimator core of mcnux_tmunu.hxx: the one-packet cell value on
+  // Minkowski, and the 8-point cell-to-vertex average on uniform and linear
+  // fields and in the vertex-total identity (no grid, no TmunuBaseX).
+  append_tmunu_rows(b);
 }
 
 // Size of the MCNuX::mcnux_selftest array as declared in interface.ccl.

@@ -740,6 +740,11 @@ extern "C" void MCNuX_FluidGatherDiag(CCTK_ARGUMENTS) {
         CCTK_VERROR("MCNuX packet id %ld is outside the fluid diagnostic "
                     "table (MCNuX::mcnux_fluid_diag has SIZE=%d rows)",
                     id, nrows);
+      // u^mu normalization check at consumption (mcnux_fluid.hxx), on the
+      // staged lift of the kernel above (cell-centre metric).
+      if (!four_velocity_is_normalizable(row + 4))
+        CCTK_VERROR("MCNuX fluid diagnostic: %s; packet id %ld",
+                    four_velocity_error_text, id);
       const int r = int(id - 1);
       for (int c = 0; c < 7; ++c)
         cols[c][r] = row[1 + c];

@@ -292,6 +292,27 @@ CCTK_REAL trp_alpha_fixed "Fixed-alpha override of the [MCNX-TRP-04] selection r
   (0:1] :: "fixed retained-fraction alpha (2021 convention, [MCNX-TRP-03])"
 } -1.0
 
+# The diffusion-regime threshold tau_diff of
+# specs/trapped-regime-treatment.md [MCNX-TRP-06] (:82, :183-217): after every
+# performed scattering event the episode loop (EpisodeAdvance,
+# mcnux_advance.hxx) evaluates
+#   kappa_s' Dt'_rem > tau_diff ,   Dt'_rem = Dt_rem / u^t
+# in the scattering cell, with kappa_s' the ACTIVE scattering opacity (the
+# relabeled value when trapped_scheme = "relabeled") in code units and Dt_rem
+# the coordinate time left in the packet's step; when it holds, the step is
+# finished by exactly one diffusion episode. Applies under BOTH schemes and
+# both coefficient sources. Default 3 (the spec's value). The (0:* range
+# clause IS the refusal of a non-positive threshold (Cactus enforces
+# parameter ranges at parse time; the trp_alpha_fixed precedent above). A
+# benchmark that must stay in the discrete loop whatever its optical depth
+# pins a threshold no step can reach (e.g. 1.0e30). STEERABLE=NEVER: read
+# once per step by the two passes that run the episode loop.
+
+CCTK_REAL tau_diff "Diffusion-regime threshold on the scattering optical depth kappa_s' Dt'_rem of the step remainder (specs/trapped-regime-treatment.md [MCNX-TRP-06])" STEERABLE=NEVER
+{
+  (0:* :: "positive threshold; the spec default is 3"
+} 3.0
+
 # Per-cell check of the selection rule (the `trp-alpha-select` benchmark):
 # writes MCNuX::mcnux_trp_alpha_diag (interface.ccl) every step. Needs
 # trapped_scheme = "relabeled" without a fixed alpha (MCNuX_ParamCheck).
@@ -344,8 +365,21 @@ BOOLEAN test_escape_tallies "Mirror the run-cumulative per-species escape tallie
 # MCNuX_EventLog once per transport step, which writes the record to
 # MCNuX::mcnux_event_log and aborts the run on any departure from the
 # [MCNX-INT-06] draw map, from the 1e-14 elasticity/null bound at a
-# scattering, or from per-packet weight/species immutability. Requires
-# enable_interactions. Off by default — verification scaffolding — and
+# scattering, or from per-packet weight/species immutability. The same
+# routine runs the episode kinematics / competition audit ([MCNX-INT-01],
+# [MCNX-INT-02]) and aborts if a row's logged outcome or segment length is
+# not the competition of its own logged dt_s, dt_a, dt_exit, dt_rem (exact),
+# if a cell-exit row does not end on a cell face within the exit inflation,
+# or if a packet logs a row in a later step after a step it left on a
+# scatter or cell-exit row (a step ends with a step-end, absorb or escape
+# row, or the packet logs no later row). Scope limits of that audit: the
+# cell-face rule assumes a metric constant along each segment (the exit
+# bound uses the frozen episode-start velocity), so a curved-metric run with
+# the log on aborts at it; the four times are taken as logged (no opacity or
+# p^t is logged, so the [MCNX-INT-01] draw law is not recomputed, and a zero
+# opacity is seen only as a time that never fires); a cell-exit row with
+# dt = 0 is legal; a missing terminator shows only once the packet logs a
+# later row. Requires enable_interactions. Off by default — verification scaffolding — and
 # STEERABLE=NEVER, because the table's storage and the routine's scheduling
 # are decided from it at startup.
 

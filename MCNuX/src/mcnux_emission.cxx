@@ -112,7 +112,10 @@ emission_energy_nodes(const bool table_mode,
 // Slots of the count pass's device tally: created packets per species, then
 // the (cell, species, bin) entries whose N_p is not an acceptable count.
 constexpr int count_slot_rejected = NUM_SPECIES;
-constexpr int count_num_slots = NUM_SPECIES + 1;
+// Appended: packets of the FILL pass whose lifted fluid u^mu is not finite
+// (the u^mu normalization check at consumption, mcnux_fluid.hxx). Fatal.
+constexpr int count_slot_bad_velocity = NUM_SPECIES + 1;
+constexpr int count_num_slots = NUM_SPECIES + 2;
 
 // The per-step event-side audit accumulator behind emission_step_audit().
 LedgerAudit g_emission_audit{};
@@ -170,6 +173,9 @@ extern "C" void MCNuX_Emission(CCTK_ARGUMENTS) {
   // (kappa' is never used in emission); the default explicit scheme leaves
   // every count-pass expression byte-for-byte the baseline.
   const TrpParams trp = trp_params_from_parameters();
+  // Diffusion-regime threshold ([MCNX-TRP-06]) of the remainder pass's
+  // episode loop, read once per step.
+  const double diff_tau = tau_diff;
   // With the table source, the run's resident tables, for the count pass and
   // the remainder pass alike, counting range clamps into one buffer for the
   // whole call ([MCNX-GPU-09], [MCNX-GPU-11]). With the analytic source nothing
@@ -533,6 +539,17 @@ extern "C" void MCNuX_Emission(CCTK_ARGUMENTS) {
             const MetricSnapshot mm = mgather(x, y, z);
             double u4[4];
             valencia_four_velocity(mm.alpha, mm.beta, mm.g, fs.vel, u4);
+            // u^mu normalization check at consumption (mcnux_fluid.hxx),
+            // with the metric at the drawn position — the one the tetrad
+            // below uses. A lift that is not finite reaches neither the
+            // tetrad nor the packet state, creation row, deposit or audit:
+            // the slot is left unfilled and the host aborts right after
+            // this kernel, before anything reads it.
+            if (!four_velocity_is_normalizable(u4)) {
+              amrex::Gpu::Atomic::AddNoRet(&tally_ptr[count_slot_bad_velocity],
+                                           amrex::Long(1));
+              continue;
+            }
             const Tetrad tet = build_tetrad(mm.alpha, mm.beta, mm.g, u4);
             const SpacetimeMetric gm =
                 spacetime_metric_from_adm(mm.alpha, mm.beta, mm.g);
@@ -590,6 +607,16 @@ extern "C" void MCNuX_Emission(CCTK_ARGUMENTS) {
         });
         amrex::Gpu::streamSynchronize();
 
+        // u^mu normalization check at consumption: abort before the creation
+        // record and the remainder pass can read an unfilled slot.
+        amrex::Gpu::copy(amrex::Gpu::deviceToHost, tally_dev.begin(),
+                         tally_dev.end(), tally.begin());
+        if (tally[count_slot_bad_velocity] > 0)
+          CCTK_VERROR("MCNuX emission: %s; %ld packets not created on patch "
+                      "%d level %d box %d",
+                      four_velocity_error_text,
+                      long(tally[count_slot_bad_velocity]), patch, level, box);
+
         if (creation_ptr != nullptr) {
           std::vector<double> rows(std::size_t(total) * creation_width);
           amrex::Gpu::copy(amrex::Gpu::deviceToHost, creation_dev.begin(),
@@ -618,7 +645,7 @@ extern "C" void MCNuX_Emission(CCTK_ARGUMENTS) {
           const EpisodeAdvance advance{mgather, fgather,    views,   src,
                                        ap,      trp,        table_eval, S,
                                        dV,      dt,         trp_dt_c,
-                                       ep_audit_ptr, esc_ptr, nullptr,
+                                       diff_tau, ep_audit_ptr, esc_ptr, nullptr,
                                        ev_sink, xbound,    exc_ptr};
           amrex::ParallelFor(total,
                              [=] AMREX_GPU_DEVICE(amrex::Long ord) noexcept {

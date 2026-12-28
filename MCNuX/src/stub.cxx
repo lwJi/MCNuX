@@ -2,6 +2,8 @@
 #include "mcnux_clamp.hxx"
 #include "mcnux_coefficients.hxx"
 #include "mcnux_deposit.hxx"
+#include "mcnux_diffusion.hxx"
+#include "mcnux_diffusion_legs.hxx"
 #include "mcnux_emission.hxx"
 #include "mcnux_escape.hxx"
 #include "mcnux_eventlog.hxx"
@@ -26,6 +28,7 @@
 #include "mcnux_table_range.hxx"
 #include "mcnux_table_residency.hxx"
 #include "mcnux_tetrad.hxx"
+#include "mcnux_tmunu.hxx"
 #include "mcnux_trp.hxx"
 #include "mcnux_units.hxx"
 

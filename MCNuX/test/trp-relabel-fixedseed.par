@@ -66,7 +66,8 @@
 #     tolerance, so for them the in-run abort and lg_pass are the effective
 #     checks; the L channel is of order one.
 #   * MCNuX::mcnux_event_log — one row per sampling episode. MCNuX_EventLog
-#     aborts on any draw-map, elasticity or weight/species violation.
+#     aborts on any draw-map, elasticity or weight/species violation. Its
+#     sampled channel-time columns are those of the relabeled (primed) law.
 #   * MCNuX::mcnux_trp_alpha_diag — the per-cell check of the rule:
 #     row 0 maximum kappa_a' Dt_c = 0.75, row 1 cells violating the bound = 0,
 #     row 2 cells with a wrong alpha = 0, row 3 minimum alpha = 0.5079.

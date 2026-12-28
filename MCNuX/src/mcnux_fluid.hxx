@@ -42,6 +42,34 @@
 // direct contraction against the six stored components — never a re-derived
 // 3x3 inverse (the single-inverse rule of mcnux_tetrad.hxx).
 //
+// Normalization check at consumption
+// (specs/packet-representation-and-sampling.md, "Conventions restated":
+// "u^mu normalized g_munu u^mu u^nu = -1 (checked to machine tier at
+// consumption)"). Every consumer of the lifted u^mu — the episode loop
+// (mcnux_advance.hxx), the emission fill pass (mcnux_emission.cxx) and the
+// fluid diagnostic (mcnux_geodesic.cxx) — tests it with
+// four_velocity_is_normalizable() below right after the lift and before any
+// use; a failure aborts the run on the host with an error naming
+// four_velocity_error_text. The spec states neither the form of the check
+// nor the failure action; both are INFERENCES of this code:
+//   (a) Form: the guard is FINITENESS of the lifted u^mu. With finite inputs
+//       that is exactly v^2 = gamma_ij v^i v^j < 1 (v^2 = 1 gives W = inf,
+//       v^2 > 1 gives sqrt(negative) = NaN, a non-finite velocity, metric or
+//       lapse gives inf/NaN), and for v^2 < 1 the lift is normalized by
+//       construction. It is NOT a literal |g(u,u) + 1| <= 1e-14 residual:
+//       that residual grows like W^2 eps and would reject valid boosted
+//       flows. The machine-tier identity itself is measured by the selftest
+//       rows (mcnux_selftest_fluidgather.cxx) at moderate W.
+//   (b) Action: ABORT — never skip the cell or the packet, never clamp or
+//       renormalize the velocity.
+//   (c) "At consumption": only cells a packet or an emission actually
+//       touches are checked. The metric entering the lift is the one each
+//       consumer already uses (packet position in the episode loop, drawn
+//       position in the emission fill pass, cell centre in the diagnostic);
+//       the check changes no evaluation point.
+// The lift itself is untouched by the check: conforming runs are bitwise
+// unchanged.
+//
 // The only AMReX dependence is the amrex::Array4 views and the host/device
 // annotations of the gather functor (the VertexMetricGather precedent).
 
@@ -166,6 +194,30 @@ valencia_four_velocity(double alpha, const double beta_up[3],
   valencia_four_velocity_with(alpha, beta_up, gamma, v_up, u,
                               [](double x) { return std::sqrt(x); });
 }
+
+// ---------------------------------------------------------------------------
+// Normalization check at consumption (inferences (a)..(c) of the header
+// comment)
+// ---------------------------------------------------------------------------
+
+// True iff the lifted u^mu is usable: all four components finite. False for
+// v^2 >= 1 (W = inf or NaN) and for any non-finite velocity, metric or lapse
+// input. Runtime only — no static_assert feeds it (a NaN must never reach
+// constexpr code on the device compilers); its rows are in the selftest
+// battery.
+AMREX_GPU_HOST_DEVICE inline bool
+four_velocity_is_normalizable(const double u[4]) noexcept {
+  return std::isfinite(u[0]) && std::isfinite(u[1]) && std::isfinite(u[2]) &&
+         std::isfinite(u[3]);
+}
+
+// The common substring of the three host errors raised when the check fails
+// (episode fold, emission fill pass, fluid diagnostic); run-level abort gates
+// match on it.
+inline constexpr char four_velocity_error_text[] =
+    "fluid four-velocity u^mu is not finite (v^2 >= 1, or a non-finite "
+    "HydroBaseX::vel or metric): the normalization g_munu u^mu u^nu = -1 of "
+    "specs/packet-representation-and-sampling.md cannot hold";
 
 // ---------------------------------------------------------------------------
 // Compile-time verification (static limit; the measured rows live in the

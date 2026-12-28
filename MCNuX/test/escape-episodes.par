@@ -67,6 +67,12 @@ MCNuX::test_synthetic_deposit = no
 MCNuX::test_fluid_gather = no
 MCNuX::run_selftests = no
 
+# Diffusion-regime entry off ([MCNX-TRP-06], MCNuX::tau_diff): this run
+# predates the diffusion episode and is a pin of the discrete episode loop,
+# but its scattering depth kappa_s Dt_rem can exceed the default threshold 3.
+# No step reaches 1e30, so every scattering is followed by a sampling episode.
+MCNuX::tau_diff = 1.0e30
+
 # The pinned primary seed (the rng_seed default, restated for the
 # determinism audit).
 MCNuX::rng_seed = 1296518744

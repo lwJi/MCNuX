@@ -1,0 +1,176 @@
+# trp-diffusion-fixedseed — the deterministic diffusion-regime benchmark of
+# specs/trapped-regime-treatment.md [MCNX-TRP-06], [MCNX-TRP-07] (Verification
+# "Scheme identities" and "Draw-map audit"; benchmark row
+# specs/verification-suite-design.md:264): the diffusion-leg sibling of
+# interactions-fixedseed.par. A pinned small population in a uniform,
+# scattering-dominated box whose optical depth over a step is above the
+# diffusion criterion kappa_s' Dt'_rem > tau_diff, four steps, per-packet
+# event log written as TSV.
+#
+# What the episode loop (EpisodeAdvance, mcnux_advance.hxx) does here: every
+# packet starts its step in the discrete sampling loop; after EVERY performed
+# scattering the criterion is evaluated in the scattering cell over the time
+# left in the step, and when it holds the step is finished by exactly one
+# diffusion episode (five draws at one e: displacement, free-streaming
+# direction, correlated outgoing direction), logged as an event-log row of
+# kind 6. When it does not hold the discrete loop goes on.
+#
+# Setup: the trp-alpha-limit-explicit.par run (flat Minkowski, the TestMCNuX
+# "equilibration box" with the fluid at rest in every cell, emission and the
+# episode driver both on, analytic gray coefficients, nu_e only, explicit
+# scheme) retuned so that the criterion is met by some scatterings and not by
+# others:
+#   * kappa_s0[0] = 1.0e-4 cm^-1 = 14.77 per code length and dt = 0.25
+#     (dtfac = 1): the depth of a whole step is 3.69, and with
+#     tau_diff = 1.0 a scattering hands off when more than 0.0677 of the step
+#     is left. On a hand-off the no-scatter atom has probability
+#     exp(-kappa_s Dt_rem) between 0.025 and 0.37, so a population of 8 can
+#     reach both branches (at the default tau_diff = 3 it is below 0.05).
+#   * kappa_a0[0] = 1.0e-5 cm^-1 (a tenth of the scattering opacity:
+#     scattering-dominated, and most packets survive the prelude);
+#     eta_scale[0] = 2.0e-49 keeps the emission of the parent run (eta scales
+#     with eta_scale * kappa_a0, the count with dt): 3 + 1 + 1 + 3 packets,
+#     ids 1..8, the full SIZE = 8 budget of the packet table.
+#   * dt = dx = 0.25 also lets a packet near a domain face leave within one
+#     diffusion episode.
+# The fluid is at rest, so u^t = 1 and the advection leg displaces nothing:
+# this run cannot tell Dt_rem/u^t from Dt_rem, nor exercise a moving advection
+# leg. Those rest on the static_asserts of diffusion_criterion (mcnux_trp.hxx)
+# and on unit-selftest rows 228..234.
+#
+# Captured population at this seed (from the capture run's log and TSVs, not
+# assumed): 13 performed scatterings, 6 of them below the criterion (followed
+# by a sampling episode) and 7 above it; hence 7 diffusion episodes, 2 on the
+# no-scatter atom and 5 on the continuous branch (f_free from 0.40 to 0.79);
+# 6 of them in the episode driver and 1 (an atom) in the creation-step
+# remainder pass of MCNuX_Emission, in the creating step of packet 8. The
+# continuous-branch episode of packet 1 in step 3 ends outside the domain:
+# the packet is tallied as an escape and removed, with no separate escape row.
+# 2 absorptions, both in the discrete prelude.
+#
+# What is checked in every step, by the run itself (any failure aborts):
+#   * MCNuX_EventLog: the draw-map audit of the discrete rows ([MCNX-INT-06])
+#     and, for every diffusion row, exactly five uniforms k = 0..4 recomputed
+#     bitwise at e = previous e + 1 ([MCNX-TRP-07]); f_free in [0, 1] or the
+#     atom, i.e. the causal cap r_d <= Dt'_rem ([MCNX-TRP-08]); the two leg
+#     durations summing bitwise to the remainder ([MCNX-TRP-09]); on the atom
+#     cos theta_2 = 1 exactly and no advection leg ([MCNX-TRP-10]); the
+#     elasticity and null residuals of the redrawn momentum within 1e-14;
+#     per packet: a diffusion row directly follows a scatter row of the same
+#     step, runs over exactly the remainder that scatter left, and is the
+#     packet's last row of the step (at most one diffusion episode per
+#     (packet, step), no sampling episode and no absorption after it).
+#   * MCNuX_LedgerClosure: five-channel closure to 1e-13 relative, the
+#     diffusion exchange tallied as one effective scattering ([MCNX-HYD-05]).
+#   * MCNuX_IdContractCheck ([MCNX-GPU-04]).
+#
+# Golden data, one file set per iteration (harness defaults
+# ABSTOL = RELTOL = 1e-12):
+#   * MCNuX::mcnux_packet_diag — the per-packet table: every packet that
+#     survives a step sits at the position its last row of the step logs.
+#   * MCNuX::mcnux_ledger_diag — lg_pass = 1 on every row.
+#   * MCNuX::mcnux_event_log — discrete rows as in interactions-fixedseed;
+#     on a diffusion row (evl_kind = 6, evl_ndraw = 5) evl_dt is the step
+#     remainder consumed, evl_dt_rem / evl_dt_exit the advection and
+#     free-streaming durations, evl_dt_s the fraction f_free (-3 on the
+#     atom) and evl_dt_a cos theta_2.
+#   * MCNuX::mcnux_escape_diag — the run-cumulative escape tally: one nu_e
+#     packet from step 3 on, the diffusion episode that left the domain
+#     ([MCNX-GPU-05]).
+# Fixed-seed re-runs reproduce every TSV bitwise ([MCNX-RNG-06]).
+#
+# ODESolvers must be active: ADMBaseX and HydroBaseX initial data are both
+# scheduled IN ODESolvers_Initial, and the driver reads metric and fluid.
+
+ActiveThorns = "
+    CarpetX
+    IOUtil
+    ODESolvers
+    ADMBaseX
+    HydroBaseX
+    MCNuX
+    TestMCNuX
+"
+
+# Mandatory for any MCNuX run: CarpetX's own CCTK_PARAMCHECK routine rejects
+# every other presync mode.
+Cactus::presync_mode = "mixed-error"
+
+# Both runtime drivers on, under the ledger-closure, id-contract and event-log
+# audits; the escape table mirrors the run-cumulative escape tally; synthetic
+# fixtures off (hard-forbidden with the real contributors).
+MCNuX::enable_emission = yes
+MCNuX::enable_interactions = yes
+MCNuX::test_emission = yes
+MCNuX::test_ledger_closure = yes
+MCNuX::test_id_contract = yes
+MCNuX::test_event_log = yes
+MCNuX::test_escape_tallies = yes
+MCNuX::test_synthetic_packets = no
+MCNuX::test_synthetic_deposit = no
+MCNuX::test_fluid_gather = no
+MCNuX::run_selftests = no
+
+# The explicit scheme: the active scattering opacity of the criterion is the
+# unprimed kappa_s.
+MCNuX::trapped_scheme = "explicit"
+
+# THE SUBJECT OF THE BENCHMARK: the diffusion-regime threshold
+# ([MCNX-TRP-06]; default 3). See the tuning note in the header.
+MCNuX::tau_diff = 1.0
+
+# The pinned primary seed (the rng_seed default, restated) and the default
+# target packet energy, restated for determinism-audit clarity.
+MCNuX::rng_seed = 1296518744
+MCNuX::E_p = 10.0
+
+# Analytic coefficient source (the harness has no weaklib tables), nu_e in all
+# three channels, other species inert (see the tuning note in the header).
+MCNuX::opacity_source = "analytic"
+MCNuX::kappa_a0[0] = 1.0e-5
+MCNuX::kappa_s0[0] = 1.0e-4
+MCNuX::eta_scale[0] = 2.0e-49
+MCNuX::eta_scale[1] = 0.0
+MCNuX::eta_scale[2] = 0.0
+
+# Flat background: the ADMBaseX defaults, restated (the event-log audit's
+# cell-face rule assumes a constant metric).
+ADMBaseX::initial_data = "Cartesian Minkowski"
+ADMBaseX::initial_lapse = "one"
+ADMBaseX::initial_shift = "zero"
+
+# Uniform fluid at rest everywhere (T0 > 0: the analytic Kirchhoff form
+# divides by T).
+HydroBaseX::initial_hydro = "equilibration box"
+TestMCNuX::rho0 = 1.0e12
+TestMCNuX::T0 = 5.0
+TestMCNuX::Ye0 = 0.25
+
+# 8^3 cells over the CarpetX default domain [-1, 1]^3 (dx = 0.25);
+# dtfac = 1 gives dt = 0.25 (see the tuning note in the header).
+CarpetX::ncells_x = 8
+CarpetX::ncells_y = 8
+CarpetX::ncells_z = 8
+CarpetX::dtfac = 1.0
+
+Cactus::cctk_itlast = 4
+
+IO::out_dir = $parfile
+IO::out_every = 1
+IO::parfile_write = no
+
+# Keep the column-label header but drop IOUtil's creation date, hostname, and
+# absolute parameter-file path (see unit-selftest.par).
+IO::out_fileinfo = "axis labels"
+
+CarpetX::out_metadata = no
+
+# The golden data: the per-packet diagnostic table, the five-channel
+# ledger-closure verdict table, the per-packet event log and the escape
+# tally, one file per iteration.
+CarpetX::out_tsv_vars = "
+    MCNuX::mcnux_packet_diag
+    MCNuX::mcnux_ledger_diag
+    MCNuX::mcnux_event_log
+    MCNuX::mcnux_escape_diag
+"

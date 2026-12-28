@@ -7,7 +7,13 @@
 //     geodesic-propagation.md), no interactions;
 //   * EpisodeAdvance: the sampling-episode loop of specs/
 //     neutrino-matter-interactions.md [MCNX-INT-01..06] (geodesic segments
-//     punctuated by cell crossings, elastic scattering, and absorption).
+//     punctuated by cell crossings, elastic scattering, and absorption), and
+//     the diffusion-regime entry of specs/trapped-regime-treatment.md
+//     [MCNX-TRP-06], [MCNX-TRP-07]: after every performed scattering the
+//     criterion kappa_s' Dt'_rem > tau_diff is evaluated in the scattering
+//     cell, and when it holds the packet's step is finished by exactly one
+//     diffusion episode (the operators of mcnux_diffusion.hxx and
+//     mcnux_diffusion_legs.hxx, called here and nowhere else in production).
 // Both end with the escape check of [MCNX-GPU-05] and the state write-back.
 //
 // Both also enforce the excursion-bound clause of [MCNX-GPU-05]
@@ -36,6 +42,8 @@
 
 #include "mcnux_coefficients.hxx"
 #include "mcnux_deposit.hxx"
+#include "mcnux_diffusion.hxx"
+#include "mcnux_diffusion_legs.hxx"
 #include "mcnux_emission.hxx" // packet_rng_key
 #include "mcnux_escape.hxx"
 #include "mcnux_eventlog.hxx"
@@ -68,7 +76,11 @@ namespace MCNuX {
 // episodes per step, and a large enough scattering opacity exceeds any fixed
 // cap (a stall of the cell-exit tracking would too, though the entry
 // adjustment of the episode loop gives exact face landings a strictly positive
-// exit time). [MCNX-INT-02] knows no "cap" ending — an episode ends by event,
+// exit time) — unless the diffusion criterion of [MCNX-TRP-06] hands the
+// packet off first, which at the default tau_diff it does long before the
+// cap. The one diffusion episode that finishes a step is taken outside the
+// loop's count: a packet may run max_episodes_per_step sampling episodes and
+// then one diffusion episode. [MCNX-INT-02] knows no "cap" ending — an episode ends by event,
 // cell exit or step end — so a packet that reaches the cap with time left in
 // its step is a FATAL error, never a silently shortened path: the kernel
 // counts it (audit slot 15) and fold_episode_audit aborts the run.
@@ -76,19 +88,27 @@ inline constexpr int max_episodes_per_step = 10000;
 
 // Slots of the episode-audit device buffer: 0..4 net dPt, dPx, dPy, dPz, dL;
 // 5..9 gross |dPt|..|dL| (scattering AND absorption channels); 10 scattering
-// events; 11 episodes; 12 max episodes of any one packet; 13 absorption
-// events; 14 table evaluations with a non-finite coefficient (must stay zero:
-// a NaN opacity never wins the event competition, so it would silently make
-// the medium transparent); 15 packets that reached max_episodes_per_step
-// with time left in the step (must stay zero: the rest of their motion was
-// not transported).
-inline constexpr int episode_audit_num_slots = 16;
+// events; 11 episodes (sampling AND diffusion); 12 max episodes of any one
+// packet (its diffusion episode included); 13 absorption events; 14 table
+// evaluations with a non-finite coefficient (must stay zero: a NaN opacity
+// never wins the event competition, so it would silently make the medium
+// transparent); 15 packets that reached max_episodes_per_step with time left
+// in the step (must stay zero: the rest of their motion was not
+// transported); 16 diffusion hand-offs ([MCNX-TRP-06]), counted where the
+// criterion is found to hold. A diffusion episode's exchange is tallied in
+// 0..9 as one effective scattering ([MCNX-TRP-10]) but is NOT a scattering
+// event: slot 10 counts performed [MCNX-INT-04] events only. 17 episodes
+// whose lifted fluid u^mu is not finite (must stay zero: v^2 >= 1 or a
+// non-finite velocity/metric, four_velocity_is_normalizable in
+// mcnux_fluid.hxx; the episode stops before any use of u^mu). Slots are
+// appended, never renumbered.
+inline constexpr int episode_audit_num_slots = 18;
 
 // Host-side fold of one pass's episode-audit buffer (defined in
 // mcnux_interactions.cxx, the accumulators' owner): ACCUMULATES into
 // interaction_step_audit() — which only MCNuX_EpisodeDriver resets — and into
 // the run-cumulative absorption count, and prints the pass's event-count log
-// line under the caller's label. Aborts if slot 14 or slot 15 is nonzero.
+// line under the caller's label. Aborts if slot 17, 14 or 15 is nonzero.
 // Call after the kernels are synchronized.
 void fold_episode_audit(const amrex::Gpu::DeviceVector<double> &audit_dev,
                         const char *who);
@@ -180,6 +200,62 @@ struct FreeStreamAdvance {
 // Sampling episodes
 // ---------------------------------------------------------------------------
 
+// The opacities of one sampling episode, code units, as the two
+// interaction_time draws of EpisodeAdvance consume them.
+struct EpisodeCoefficients {
+  double kappa_a_samp, kappa_s_samp;
+  // A table evaluation returned a kappa_a, kappa_s or eta that is not finite.
+  // The caller counts it into audit slot 14, which aborts the run.
+  bool nonfinite;
+};
+
+// The coefficient step of an episode ([MCNX-INT-05]): ONE evaluation of the
+// source-agnostic interface at the episode cell's fluid state, lookup energy
+// in MeV, opacities cm^-1 -> code via the pinned wrapper (never a retyped
+// literal). nu_code is the fluid-frame energy in code units; trp_dt_c the
+// cell light-crossing time of [MCNX-TRP-04].
+//
+// Trapped-regime relabeling ([MCNX-TRP-02], event-sampling law substitution
+// point): with trapped_scheme = "relabeled", alpha per (cell, species, energy
+// bin) is the [MCNX-TRP-04] selection rule on the UNPRIMED code-unit kappa_a
+// (or the fixed-alpha override), and the primed pair is what is returned. It
+// feeds the two interaction_time draws and NOTHING else: the RNG draw sites
+// are scheme-independent (the [MCNX-TRP-05] alpha = 1 bitwise obligation),
+// and every deposit, audit, and tally keeps the actual fired event's
+// quantities. On the default explicit branch the returned pair is a bitwise
+// copy of the converted interface values (zero FP ops).
+//
+// The only caller in production is EpisodeAdvance; selftest rows 199..203
+// (mcnux_selftest_provenance.cxx) call it at pinned points.
+AMREX_GPU_HOST_DEVICE AMREX_FORCE_INLINE EpisodeCoefficients
+episode_coefficients(const CoefficientSource src,
+                     const AnalyticOpacityParams &ap,
+                     const RangedTableCoefficients &table_eval, const Species s,
+                     const double nu_code, const FluidState &state,
+                     const TrpParams &trp, const double trp_dt_c) noexcept {
+  const Coefficients co = evaluate_coefficients(
+      src, ap, table_eval, s, fluid_frame_energy_MeV(nu_code), state);
+  const bool nonfinite =
+      src == CoefficientSource::Table &&
+      (!std::isfinite(co.kappa_a) || !std::isfinite(co.kappa_s) ||
+       !std::isfinite(co.eta));
+  const double kappa_s_code = opacity_cgs_to_code(co.kappa_s);
+  const double kappa_a_code = opacity_cgs_to_code(co.kappa_a);
+
+  double kappa_a_samp = kappa_a_code;
+  double kappa_s_samp = kappa_s_code;
+  if (trp.relabeled) {
+    const double alpha = effective_alpha(trp, kappa_a_code, trp_dt_c);
+    // Map by NAME (RelabeledCoefficients field order differs from
+    // Coefficients); the eta slot is unused in the sampling law.
+    const RelabeledCoefficients rc =
+        relabel(0.0, kappa_a_code, kappa_s_code, alpha);
+    kappa_a_samp = rc.kappa_a_p;
+    kappa_s_samp = rc.kappa_s_p;
+  }
+  return {kappa_a_samp, kappa_s_samp, nonfinite};
+}
+
 struct EpisodeAdvance {
   // Both gathers of the episode: the trilinear vertex metric ([MCNX-GEO-03])
   // and the one-cell fluid state ([MCNX-INT-05]), of the packet's box.
@@ -195,6 +271,11 @@ struct EpisodeAdvance {
   double dV;         // coordinate cell volume (code units, NEVER cgs)
   double dt_step;    // FULL transport step: the deposit normalization only
   double trp_dt_c;   // cell light-crossing time min_d dx_d ([MCNX-TRP-04])
+  // Diffusion-regime threshold of [MCNX-TRP-06] (MCNuX::tau_diff, > 0).
+  // Placed between two members of other types on purpose: a construction
+  // site that omits it does not compile, where a trailing member would be
+  // silently 0 and send every scattering into the diffusion regime.
+  double tau_diff;
   double *audit_ptr; // episode_audit_num_slots device slots
   double *esc_ptr;   // escape_num_slots device slots
   double *sb_ptr;    // stats-scatterbox slots, or null (no statistics)
@@ -249,6 +330,8 @@ struct EpisodeAdvance {
     // stats-scatterbox benchmark (a plain register, no per-packet storage
     // and no new counter surface; integer-only on the default path).
     int n_scat = 0;
+    // Set when the step was finished by a diffusion episode ([MCNX-TRP-06]).
+    bool diffused = false;
     int it = 0;
     for (; it < max_episodes_per_step && dt_rem > 0.0; ++it) {
       // The episode-start position, before the metric gather below and
@@ -340,50 +423,34 @@ struct EpisodeAdvance {
       const FluidSample fs = fgather.at_cell(ic);
       double u4[4];
       valencia_four_velocity(ms.alpha, ms.beta, ms.g, fs.vel, u4);
+      // u^mu normalization check at consumption (mcnux_fluid.hxx): a lift
+      // that is not finite stops the packet here, before the fluid-frame
+      // energy, the coefficients, any draw, deposit or log row. Counted,
+      // fatal in fold_episode_audit.
+      if (!four_velocity_is_normalizable(u4)) {
+        amrex::Gpu::Atomic::AddNoRet(&audit_ptr[17], 1.0);
+        break;
+      }
       const double nu_code =
           fluid_frame_energy(ms.alpha, ms.beta, p, pt_up, u4);
 
       // (3) Coefficients ONLY via the source-agnostic interface at the
-      // cell fluid state ([MCNX-INT-05]), lookup energy in MeV, opacities
-      // cm^-1 -> code via the pinned wrapper (never a retyped literal).
-      const Coefficients co = evaluate_coefficients(
-          src, ap, table_eval, s, fluid_frame_energy_MeV(nu_code), fs.state);
-      if (src == CoefficientSource::Table &&
-          (!std::isfinite(co.kappa_a) || !std::isfinite(co.kappa_s) ||
-           !std::isfinite(co.eta)))
+      // cell fluid state ([MCNX-INT-05]), primed when the relabeled scheme
+      // is selected: episode_coefficients() above, called once per episode.
+      // A non-finite table coefficient is fatal (fold_episode_audit).
+      const EpisodeCoefficients ec = episode_coefficients(
+          src, ap, table_eval, s, nu_code, fs.state, trp, trp_dt_c);
+      if (ec.nonfinite)
         amrex::Gpu::Atomic::AddNoRet(&audit_ptr[14], 1.0);
-      const double kappa_s_code = opacity_cgs_to_code(co.kappa_s);
-      const double kappa_a_code = opacity_cgs_to_code(co.kappa_a);
-
-      // Trapped-regime relabeling ([MCNX-TRP-02], event-sampling law
-      // substitution point): with trapped_scheme = "relabeled", alpha per
-      // (cell, species, energy bin) is the [MCNX-TRP-04] selection rule on
-      // the UNPRIMED code-unit kappa_a (or the fixed-alpha override), and
-      // the primed pair feeds the two interaction_time draws below —
-      // NOWHERE else: the RNG draw sites are scheme-independent (the
-      // [MCNX-TRP-05] alpha = 1 bitwise obligation), and every deposit,
-      // audit, and tally keeps the actual fired event's quantities. On the
-      // default explicit branch these are bitwise copies (zero FP ops).
-      double kappa_a_samp = kappa_a_code;
-      double kappa_s_samp = kappa_s_code;
-      if (trp.relabeled) {
-        const double alpha = effective_alpha(trp, kappa_a_code, trp_dt_c);
-        // Map by NAME (RelabeledCoefficients field order differs from
-        // Coefficients); the eta slot is unused in the sampling law.
-        const RelabeledCoefficients rc =
-            relabel(0.0, kappa_a_code, kappa_s_code, alpha);
-        kappa_a_samp = rc.kappa_a_p;
-        kappa_s_samp = rc.kappa_s_p;
-      }
 
       // (4) [MCNX-INT-06]: both channel draws ALWAYS consumed; the
       // cell-exit bound uses the FROZEN episode-start coordinate velocity
       // and the episode cell's faces from above.
       const EpisodeUniforms eu = episode_uniforms(S, q, e);
       const double dt_s =
-          interaction_time(eu.u_s, pt_up, kappa_s_samp, nu_code);
+          interaction_time(eu.u_s, pt_up, ec.kappa_s_samp, nu_code);
       const double dt_a =
-          interaction_time(eu.u_a, pt_up, kappa_a_samp, nu_code);
+          interaction_time(eu.u_a, pt_up, ec.kappa_a_samp, nu_code);
       // The exit bound is inflated by a few ulps (an implementation-
       // freedom choice like the entry adjustment above): the RK4 segment
       // of an exactly-computed dt_exit can land roundoff-SHORT of the
@@ -393,12 +460,16 @@ struct EpisodeAdvance {
       // cap). Inflating by 4 eps makes a crossing episode land in (or
       // bitwise on) the entered cell in one go; the perturbation is far
       // below every physical tolerance and the competition stays exact.
-      constexpr double exit_inflate =
-          1.0 + 4.0 * std::numeric_limits<double>::epsilon();
+      // The factor is cell_exit_inflate (mcnux_interactions.hxx), which the
+      // event-log audit's cell-face tolerance is built from.
       const double dt_exit =
-          dt_to_cell_exit_faces(x, rhs.dxdt, face_lo, face_hi) * exit_inflate;
+          dt_to_cell_exit_faces(x, rhs.dxdt, face_lo, face_hi) *
+          cell_exit_inflate;
 
-      // (5) The [MCNX-INT-02] competition.
+      // (5) The [MCNX-INT-02] competition. The remainder it sees is kept for
+      // the event log: dt_rem is decremented below, before the log sites, and
+      // dt_rem + dt_event does not restore it bitwise.
+      const double dt_rem_start = dt_rem;
       const EpisodeOutcome out = compete_episode(dt_s, dt_a, dt_exit, dt_rem);
 
       // (6) Advance the geodesic over the episode segment. The RK4 stages
@@ -426,13 +497,16 @@ struct EpisodeAdvance {
       amrex::Gpu::Atomic::AddNoRet(&audit_ptr[11], 1.0); // episode count
 
       // Event log: one row per episode, appended where the episode ends
-      // (the five sites below). Rows carry the uniforms held in eu/su — no
-      // draw is made for the log.
+      // (the five sites below). Rows carry the uniforms held in eu/su and
+      // the four competition inputs held above — no draw and no arithmetic
+      // is made for the log.
       const auto log_eventless = [&](const int kind) noexcept {
         ev.append(make_event_row(q, e, kind, eu.u_s, eu.u_a, event_undrawn,
-                                 event_undrawn, static_cast<int>(s), N,
+                                 event_undrawn, event_undrawn,
+                                 static_cast<int>(s), N,
                                  fluid_frame_energy_MeV(nu_code), out.dt_event,
-                                 x, p, pt_up, 0.0, 0.0));
+                                 x, p, pt_up, 0.0, 0.0, dt_rem_start, dt_exit,
+                                 dt_s, dt_a));
       };
 
       // Domain exit ([MCNX-GPU-05]): a packet that has left takes part in no
@@ -528,10 +602,11 @@ struct EpisodeAdvance {
         const double pt_closed = p_t_closure(p[0], p[1], p[2], gu, ms.alpha);
         ev.append(make_event_row(
             q, e, event_kind_scatter, eu.u_s, eu.u_a, su.u1, su.u2,
-            static_cast<int>(s), N, fluid_frame_energy_MeV(nu_code),
-            out.dt_event, x, p, p_out.pt,
+            event_undrawn, static_cast<int>(s), N,
+            fluid_frame_energy_MeV(nu_code), out.dt_event, x, p, p_out.pt,
             detail::cabs(nu_back - nu_code) / nu_code,
-            detail::cabs(pt_closed - p_out.pt) / p_out.pt));
+            detail::cabs(pt_closed - p_out.pt) / p_out.pt, dt_rem_start,
+            dt_exit, dt_s, dt_a));
       }
       deposit_delta(views, ic[0], ic[1], ic[2], d, dV, dt_step);
       amrex::Gpu::Atomic::AddNoRet(&audit_ptr[0], d.dPt);
@@ -545,10 +620,122 @@ struct EpisodeAdvance {
       amrex::Gpu::Atomic::AddNoRet(&audit_ptr[8], detail::cabs(d.dPz));
       amrex::Gpu::Atomic::AddNoRet(&audit_ptr[9], detail::cabs(d.dL));
       amrex::Gpu::Atomic::AddNoRet(&audit_ptr[10], 1.0); // scatter count
-      // Continue: a new episode follows a scattering ([MCNX-INT-02]).
+
+      // Diffusion-regime entry ([MCNX-TRP-06]): after EVERY performed
+      // scattering, in the cell where it occurred, over the time left in the
+      // step: kappa_s' Dt'_rem > tau_diff with Dt'_rem = Dt_rem / u^t
+      // (diffusion_criterion, mcnux_trp.hxx). kappa_s' is the episode's
+      // ACTIVE scattering opacity at the packet's nu (relabeled when
+      // selected — the very value the scattering time was drawn from); the
+      // elastic scattering left nu unchanged. dt_rem is already the
+      // post-scatter remainder. The decision consumes no draw.
+      if (!diffusion_criterion(ec.kappa_s_samp, dt_rem, u4[0], tau_diff))
+        continue; // a new sampling episode follows ([MCNX-INT-02])
+
+      // The post-scatter sampling episode does not begin: the step is
+      // finished by exactly ONE diffusion episode over dt_rem, with the
+      // scattering cell's coefficients, u^mu, tetrad and metric pinned.
+      //
+      // The scatter point is where the next sampling episode would have
+      // started, so it gets that episode-start's check: beyond the bound the
+      // loop ends here exactly as it would have ended there (no episode, no
+      // draw). It is inside the domain (the domain-exit test after the
+      // segment) and becomes the escape-tally anchor, as at an episode start.
+      exc = classify_position(xbound, x, mgather.prob_lo, mgather.prob_hi,
+                              mgather.dx);
+      if (!exc.within())
+        break;
+      x_last_inside[0] = x[0];
+      x_last_inside[1] = x[1];
+      x_last_inside[2] = x[2];
+      amrex::Gpu::Atomic::AddNoRet(&audit_ptr[16], 1.0); // hand-off count
+      diffused = true;
+
+      // The momentum the packet enters the episode with: the triggering
+      // scattering's outgoing momentum and its own p^t (the READING TAKEN of
+      // mcnux_diffusion.hxx). Saved before the legs, which overwrite p.
+      const double pt_in = p_out.pt;
+      const double p_in[3] = {p[0], p[1], p[2]};
+
+      // [MCNX-TRP-07]: e + 1, then five draws k = 0..4, unconditionally and
+      // in both branches. diffusion_uniforms OWNS the counter increment; the
+      // loop-top increment is never reached again for this packet's step.
+      const DiffusionUniforms du =
+          diffusion_uniforms(S, q, ptd.idata(IntIdx::event_counter)[ip]);
+
+      // [MCNX-TRP-08]: the displacement over the same fluid-frame remainder
+      // the criterion saw. Every later branch is on d.atom, never on
+      // f_free == 1.
+      const DiffusionDisplacement dd = diffusion_displacement(
+          du.P, ec.kappa_s_samp, diffusion_fluid_remainder(dt_rem, u4[0]));
+
+      // [MCNX-TRP-09]: advection leg, then free-streaming leg along n_f,
+      // over the COORDINATE remainder; each position is classified against
+      // the excursion bound before anything is gathered there. On an Escape
+      // or Violation outcome x and p are partially advanced: only the tail
+      // below consumes them.
+      const DiffusionLegs legs =
+          diffusion_legs(mgather, xbound, x, p, u4, tet, gm, nu_code,
+                         dd.f_free, dd.atom, du.u1, du.u2, dt_rem);
+
+      // [MCNX-TRP-10]: outgoing momentum about n_f on the pinned tetrad, and
+      // the exchange N (p_out - p_in) as ONE effective scattering. The
+      // redrawn p_out is the packet's final momentum on every path (the legs
+      // write p only when a free leg is taken); weight and species are
+      // untouched. There is no absorption channel and the packet is never
+      // removed by the episode itself.
+      const DiffusionExchange xch = diffusion_momentum_exchange(
+          tet, gm, nu_code, legs.n_f, dd.f_free, dd.atom, du.r, du.u_phi, N,
+          pt_in, p_in);
+      p[0] = xch.p_out.px;
+      p[1] = xch.p_out.py;
+      p[2] = xch.p_out.pz;
+
+      // Ledger: deposited into the SCATTERING cell (already checked above)
+      // with the identical (dV, dt) pair, mirrored into the audit exactly as
+      // a discrete scattering is — also when the legs left the domain: the
+      // exchange happened in the cell, the escape tally takes the packet as
+      // it leaves. Slot 10 is not incremented (no [MCNX-INT-04] event).
+      deposit_delta(views, ic[0], ic[1], ic[2], xch.delta, dV, dt_step);
+      amrex::Gpu::Atomic::AddNoRet(&audit_ptr[0], xch.delta.dPt);
+      amrex::Gpu::Atomic::AddNoRet(&audit_ptr[1], xch.delta.dPx);
+      amrex::Gpu::Atomic::AddNoRet(&audit_ptr[2], xch.delta.dPy);
+      amrex::Gpu::Atomic::AddNoRet(&audit_ptr[3], xch.delta.dPz);
+      amrex::Gpu::Atomic::AddNoRet(&audit_ptr[4], xch.delta.dL);
+      amrex::Gpu::Atomic::AddNoRet(&audit_ptr[5], detail::cabs(xch.delta.dPt));
+      amrex::Gpu::Atomic::AddNoRet(&audit_ptr[6], detail::cabs(xch.delta.dPx));
+      amrex::Gpu::Atomic::AddNoRet(&audit_ptr[7], detail::cabs(xch.delta.dPy));
+      amrex::Gpu::Atomic::AddNoRet(&audit_ptr[8], detail::cabs(xch.delta.dPz));
+      amrex::Gpu::Atomic::AddNoRet(&audit_ptr[9], detail::cabs(xch.delta.dL));
+      amrex::Gpu::Atomic::AddNoRet(&audit_ptr[11], 1.0); // episode count
+
+      if (ev.on()) {
+        // Same two residuals as the scatter row, of the redrawn momentum
+        // against the pinned scattering-cell metric and u^mu.
+        const double nu_back =
+            fluid_frame_energy(ms.alpha, ms.beta, p, xch.p_out.pt, u4);
+        const double pt_closed = p_t_closure(p[0], p[1], p[2], gu, ms.alpha);
+        ev.append(make_diffusion_row(
+            q, du.e, du.P, du.u1, du.u2, du.r, du.u_phi, static_cast<int>(s),
+            N, fluid_frame_energy_MeV(nu_code), dt_rem, x, p, xch.p_out.pt,
+            detail::cabs(nu_back - nu_code) / nu_code,
+            detail::cabs(pt_closed - xch.p_out.pt) / xch.p_out.pt, legs.t_adv,
+            legs.t_free, dd.f_free, dd.atom, xch.cos_theta2));
+      }
+
+      // The episode consumed all remaining step time. Its excursion outcome
+      // and domain exit go to the tail: a violation is recorded there, an
+      // exit is tallied and removed there (no separate escape row).
+      exc = legs.check;
+      left_domain = left_domain || legs.left_domain;
+      dt_rem = 0.0;
+      break;
     }
 
-    amrex::Gpu::Atomic::Max(&audit_ptr[12], double(it + 1));
+    // it + 1 sampling episodes (every break above leaves `it` at the index of
+    // the last one), plus the diffusion episode if one finished the step.
+    amrex::Gpu::Atomic::Max(&audit_ptr[12],
+                            double(it + 1 + (diffused ? 1 : 0)));
 
     // Episode cap reached with time left in the step: the loop ended on its
     // bound, not on a [MCNX-INT-02] ending (every break above leaves

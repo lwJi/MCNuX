@@ -1,5 +1,5 @@
 // ---------------------------------------------------------------------------
-// Rows 114..117 of the MCNuX unit self-test battery (index -> name table in
+// Rows 114..117 and 240..246 of the MCNuX unit self-test battery (index -> name table in
 // mcnux_selftest.cxx) — the fluid-state/four-velocity gather of
 // specs/neutrino-matter-interactions.md through mcnux_fluid.hxx: the
 // cell-centered ONE-CELL gather of [MCNX-INT-05] ("never re-interpolated
@@ -7,9 +7,16 @@
 // amrex::Array4 views over a small cell box — the in-memory synthetic
 // discipline of the geodesic rows; no grid, no driver), and the Valencia
 // v^i -> u^mu lift: the v = 0 static limit exactly, and the normalization
-// identity g_munu u^mu u^nu = -1 on a non-flat gamma_ij at machine tier —
-// the battery's ONLY coverage of the W != 1 branch (every harness fixture
-// has vel = 0). Booleans only.
+// identity g_munu u^mu u^nu = -1 on a non-flat gamma_ij at machine tier.
+// Rows 240..246 (append_fluid_normalization_rows) are the u^mu normalization
+// check at consumption of specs/packet-representation-and-sampling.md
+// ("Conventions restated"): the identity for static and boosted states on
+// flat and non-flat metrics, and four_velocity_is_normalizable() refusing a
+// superluminal (v^2 >= 1) or non-finite lift while accepting every
+// subluminal one. Rows 117, 241 and 243 are the battery's ONLY coverage of
+// the W != 1 branch, and rows 244..245 the only exercise of the three abort
+// paths' predicate (every harness fixture has vel = 0). Booleans only; the
+// non-finite inputs are plain runtime locals, never constexpr.
 // ---------------------------------------------------------------------------
 
 #include "mcnux_selftest.hxx"
@@ -22,6 +29,7 @@
 
 #include <cmath>
 #include <cstddef>
+#include <limits>
 #include <vector>
 
 namespace MCNuX {
@@ -106,7 +114,151 @@ bool sample_matches_cell(const SyntheticCellData &data, const FluidSample &s,
          s.state.Ye == data.ye[SyntheticCellData::at(i, j, k, 0)];
 }
 
+// The lift, its norm through the independent
+// spacetime_metric_from_adm/metric_dot route, and W recomputed by the full
+// 3x3-loop contraction (the row-117 construction).
+struct LiftProbe {
+  double u[4];
+  double norm;    // g_munu u^mu u^nu
+  double W_indep; // 1/sqrt(1 - gamma_ij v^i v^j), independent contraction
+  bool accepted;  // four_velocity_is_normalizable(u)
+};
+
+LiftProbe probe_lift(double alpha, const double beta[3],
+                     const SpatialMetric &gamma, const double v[3]) {
+  LiftProbe r{};
+  valencia_four_velocity(alpha, beta, gamma, v, r.u);
+  r.accepted = four_velocity_is_normalizable(r.u);
+  const SpacetimeMetric g4 = spacetime_metric_from_adm(alpha, beta, gamma);
+  r.norm = metric_dot(g4, r.u, r.u);
+  const double gij[3][3] = {{gamma.xx, gamma.xy, gamma.xz},
+                            {gamma.xy, gamma.yy, gamma.yz},
+                            {gamma.xz, gamma.yz, gamma.zz}};
+  double v2 = 0.0;
+  for (int i = 0; i < 3; ++i)
+    for (int j = 0; j < 3; ++j)
+      v2 += gij[i][j] * v[i] * v[j];
+  r.W_indep = 1.0 / std::sqrt(1.0 - v2);
+  return r;
+}
+
+// Only the predicate's verdict (inputs may be non-finite: nothing else is
+// computed from them).
+bool lift_accepted(double alpha, const double beta[3],
+                   const SpatialMetric &gamma, const double v[3]) {
+  double u[4];
+  valencia_four_velocity(alpha, beta, gamma, v, u);
+  return four_velocity_is_normalizable(u);
+}
+
 } // namespace
+
+void append_fluid_normalization_rows(Battery &b) {
+  const double beta0[3] = {0.0, 0.0, 0.0};
+  const SpatialMetric flat{1, 0, 0, 1, 0, 1};
+  // The non-flat fixture family of rows 116/117, with its own lapse/shift.
+  const double alpha_c = 0.8;
+  const double beta_c[3] = {-0.15, 0.1, 0.05};
+  const SpatialMetric curved{1.3, 0.12, -0.05, 1.7, 0.08, 1.1};
+
+  // --- Row 240: flat static — u = (1, 0, 0, 0) and g(u,u) = -1 exactly. ---
+  {
+    const double v0[3] = {0.0, 0.0, 0.0};
+    const LiftProbe r = probe_lift(1.0, beta0, flat, v0);
+    b.add_boolean("fluid.u.norm_flat_static",
+                  r.u[0] == 1.0 && r.u[1] == 0.0 && r.u[2] == 0.0 &&
+                      r.u[3] == 0.0 && r.norm == -1.0 && r.accepted);
+  }
+
+  // --- Row 241: flat boosted (v^2 = 0.2525, W ~ 1.157), machine tier. ---
+  {
+    const double v[3] = {0.3, -0.2, 0.35};
+    const LiftProbe r = probe_lift(1.0, beta0, flat, v);
+    b.add_boolean("fluid.u.norm_flat_boosted",
+                  detail::approx_eq(r.norm, -1.0, detail::rtol_machine) &&
+                      r.W_indep > 1.0 &&
+                      detail::approx_eq(r.u[0], r.W_indep,
+                                        detail::rtol_machine) &&
+                      r.accepted);
+  }
+
+  // --- Row 242: non-flat static — u = (1/alpha, -beta^i/alpha) exactly,
+  // g(u,u) = -1 at machine tier. ---
+  {
+    const double v0[3] = {0.0, 0.0, 0.0};
+    const LiftProbe r = probe_lift(alpha_c, beta_c, curved, v0);
+    b.add_boolean("fluid.u.norm_curved_static",
+                  r.u[0] == 1.0 / alpha_c &&
+                      r.u[1] == -(beta_c[0] / alpha_c) &&
+                      r.u[2] == -(beta_c[1] / alpha_c) &&
+                      r.u[3] == -(beta_c[2] / alpha_c) &&
+                      detail::approx_eq(r.norm, -1.0, detail::rtol_machine) &&
+                      r.accepted);
+  }
+
+  // --- Row 243: non-flat boosted (a velocity other than row 117's;
+  // gamma_ij v^i v^j = 0.23455), machine tier. ---
+  {
+    const double v[3] = {-0.25, 0.3, 0.1};
+    const LiftProbe r = probe_lift(alpha_c, beta_c, curved, v);
+    b.add_boolean("fluid.u.norm_curved_boosted",
+                  detail::approx_eq(r.norm, -1.0, detail::rtol_machine) &&
+                      r.W_indep > 1.0 &&
+                      detail::approx_eq(alpha_c * r.u[0], r.W_indep,
+                                        detail::rtol_machine) &&
+                      r.accepted);
+  }
+
+  // --- Row 244: superluminal — v^2 = 1 exactly (binary-exact, W = inf) and
+  // v^2 > 1 (W = NaN) on the flat and the non-flat fixture: refused. ---
+  {
+    const double v_one[3] = {1.0, 0.0, 0.0};
+    const double v_diag[3] = {0.0, 0.0, -1.0};
+    const double v_fast[3] = {1.5, 0.0, 0.0};
+    const double v_fast_c[3] = {1.0, 0.5, 0.0}; // gamma_ij v^i v^j = 1.845
+    b.add_boolean("fluid.u.superluminal_rejected",
+                  !lift_accepted(1.0, beta0, flat, v_one) &&
+                      !lift_accepted(1.0, beta0, flat, v_diag) &&
+                      !lift_accepted(1.0, beta0, flat, v_fast) &&
+                      !lift_accepted(alpha_c, beta_c, curved, v_fast) &&
+                      !lift_accepted(alpha_c, beta_c, curved, v_fast_c));
+  }
+
+  // --- Row 245: non-finite inputs — a NaN or +-inf velocity component, a NaN
+  // or zero lapse, a NaN metric component: refused. Plain runtime locals
+  // (the row-198 pattern); never constexpr. ---
+  {
+    const double nan = std::numeric_limits<double>::quiet_NaN();
+    const double inf = std::numeric_limits<double>::infinity();
+    const double v_ok[3] = {0.2, -0.1, 0.15};
+    const double v_nan[3] = {0.1, nan, 0.0};
+    const double v_pinf[3] = {inf, 0.0, 0.0};
+    const double v_ninf[3] = {0.0, 0.1, -inf};
+    SpatialMetric g_nan = curved;
+    g_nan.yz = nan;
+    b.add_boolean("fluid.u.nonfinite_rejected",
+                  lift_accepted(alpha_c, beta_c, curved, v_ok) &&
+                      !lift_accepted(1.0, beta0, flat, v_nan) &&
+                      !lift_accepted(1.0, beta0, flat, v_pinf) &&
+                      !lift_accepted(alpha_c, beta_c, curved, v_ninf) &&
+                      !lift_accepted(nan, beta_c, curved, v_ok) &&
+                      !lift_accepted(0.0, beta_c, curved, v_ok) &&
+                      !lift_accepted(alpha_c, beta_c, g_nan, v_ok));
+  }
+
+  // --- Row 246: no false positive — subluminal states next to v^2 = 1
+  // (1 - v^2 = 2^-39 and the last double below 1, W = 2^26) are accepted.
+  // Acceptance only: the roundoff of g(u,u) + 1 grows like W^2 eps. ---
+  {
+    const double v_near[3] = {1.0 - 0x1p-40, 0.0, 0.0};
+    const double v_last[3] = {0.0, std::nextafter(1.0, 0.0), 0.0};
+    const double v_last_c[3] = {0.0, 0.0, 0.95}; // gamma_zz v^2 = 0.99275
+    b.add_boolean("fluid.u.subluminal_accepted",
+                  lift_accepted(1.0, beta0, flat, v_near) &&
+                      lift_accepted(1.0, beta0, flat, v_last) &&
+                      lift_accepted(alpha_c, beta_c, curved, v_last_c));
+  }
+}
 
 void append_fluidgather_rows(Battery &b) {
   // Distinct, exact-binary affine coefficients per field (a, b_x, b_y, b_z).
