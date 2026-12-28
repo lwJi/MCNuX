@@ -12,6 +12,18 @@
 #   - discovery floor: the run fails unless the harness passed at least one
 #     MCNuX test per MCNuX/test/*.par file, so a zero-test run or a parfile
 #     whose golden dir is missing (the harness silently skips it) fails.
+# A third guard runs after a green harness run, because the harness also
+# passes a produced file with one extra data row, an output its golden dir
+# lacks, and an empty golden dir ("0 files identical"):
+#   - file/row floor (agent_scripts/golden_floor.sh): per test, the produced
+#     and golden *.tsv sets must be equal and each file must have the same
+#     number of data rows on both sides; a golden dir without any *.tsv fails.
+#     MCNX_TEST_CAPTURE=yes (literal "yes", never set in CI) permits exactly
+#     that empty golden dir, for the deliberate capture step of a new test,
+#     and nothing else.
+# The single-test command (CCTK_TESTSUITE_RUN_TESTS=... make mcnux-testsuite)
+# bypasses this script and with it all three guards: run
+# ./agent_scripts/golden_floor.sh <name> standalone after it.
 
 if [ -z "${CACTUSX:-}" ]; then
   echo "✗ missing required env var: CACTUSX" >&2
@@ -80,6 +92,14 @@ if [ -f "$summary" ] && grep -Eq 'Number failed *-> *0' "$summary"; then
   if [ "$npassed" -eq 0 ] || [ "$npassed" -lt "$npar" ] || [ "$nmcnux" -lt "$npar" ]; then
     echo "✗ test: discovery floor not met — $npassed tests run ($nmcnux from MCNuX) for $npar parfiles in MCNuX/test/" >&2
     echo "  usual causes: an exported CCTK_TESTSUITE_RUN_TESTS, or a test/<name>.par without its same-named golden dir test/<name>/" >&2
+    echo "  summary: $summary, run log: $log" >&2
+    exit 1
+  fi
+  # File/row floor: all outputs are fresh here. The roots are passed
+  # explicitly; the companion prints its own summary and violation list.
+  if ! "$repo/agent_scripts/golden_floor.sh" \
+      --golden-root "$repo/MCNuX/test" \
+      --output-root "$CACTUSX/TEST/mcnux/MCNuX"; then
     echo "  summary: $summary, run log: $log" >&2
     exit 1
   fi
