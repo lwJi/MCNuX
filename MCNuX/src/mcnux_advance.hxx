@@ -425,10 +425,11 @@ struct EpisodeAdvance {
       // cap). Inflating by 4 eps makes a crossing episode land in (or
       // bitwise on) the entered cell in one go; the perturbation is far
       // below every physical tolerance and the competition stays exact.
-      constexpr double exit_inflate =
-          1.0 + 4.0 * std::numeric_limits<double>::epsilon();
+      // The factor is cell_exit_inflate (mcnux_interactions.hxx), which the
+      // event-log audit's cell-face tolerance is built from.
       const double dt_exit =
-          dt_to_cell_exit_faces(x, rhs.dxdt, face_lo, face_hi) * exit_inflate;
+          dt_to_cell_exit_faces(x, rhs.dxdt, face_lo, face_hi) *
+          cell_exit_inflate;
 
       // (5) The [MCNX-INT-02] competition. The remainder it sees is kept for
       // the event log: dt_rem is decremented below, before the log sites, and

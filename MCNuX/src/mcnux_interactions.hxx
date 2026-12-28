@@ -223,6 +223,17 @@ constexpr EpisodeOutcome compete_episode(double dt_s, double dt_a,
 // negative for in-cell positions; an all-zero velocity returns +inf, a legal
 // compete_episode input (the channel/boundary sentinels already compete).
 
+// The documented exit inflation of the episode loop (mcnux_advance.hxx,
+// EpisodeAdvance): the exit bound handed to compete_episode is the value
+// below times this factor, so a crossing episode lands in (or bitwise on) the
+// entered cell instead of roundoff-short of the face. One definition, shared
+// by the kernel and by the event-log audit's cell-face tolerance
+// (mcnux_eventlog.hxx), so the two cannot drift. mcnux_geodesic.hxx keeps its
+// own function-local copy of the same value: that header must not include
+// this layer.
+inline constexpr double cell_exit_inflate =
+    1.0 + 4.0 * std::numeric_limits<double>::epsilon();
+
 // Core on explicit faces: constexpr (rational arithmetic only), the
 // p_t_closure_with-style testable layer. face_lo/face_hi are the containing
 // cell's boundary coordinates per axis.

@@ -63,6 +63,40 @@
 // another row. The kind codes leave room for a row-less-exit kind later
 // without widening the row.
 //
+// The episode kinematics / competition audit ([MCNX-INT-01], [MCNX-INT-02];
+// specs/verification-suite-design.md, `interactions-fixedseed`). Three rule
+// sets, all constexpr here and applied to every row by MCNuX_EventLog:
+//  * per row (event_row_violation, code 9): compete_episode on the row's own
+//    logged dt_s, dt_a, dt_exit, dt_rem returns the logged kind and the
+//    logged dt bitwise (exact tier). This holds for eventless rows too, and
+//    covers the tie -> scatter rule and the zero-opacity channels. An escape
+//    row may hold any winner (the domain exit overrides it) but its dt is
+//    still the competition's. Diffusion rows are skipped: their four slots
+//    are payload.
+//  * per cell-exit row (event_face_check): the post-episode position lies on
+//    a cell face of the level grid, on at least one axis, within the
+//    documented exit inflation cell_exit_inflate plus a few ulps of the
+//    domain scale.
+//  * per packet (event_sequence_violation): besides the draw-map sequence
+//    rules, a packet's step ends with a step-end, absorb or escape row, OR
+//    the packet logs no later row.
+// Scope limits of that audit, by construction:
+//  (a) The face rule assumes the frozen episode-start coordinate velocity is
+//      exact over the segment, i.e. a metric constant along it: dt_exit is
+//      computed from the frozen dx^i/dt while the push is RK4 on the gathered
+//      metric. Every event-log benchmark is Cartesian Minkowski. A
+//      curved-metric run with the log on would abort at this rule; that is a
+//      restriction of the log, not a defect of the transport.
+//  (b) dt_s, dt_a, dt_exit and dt_rem are taken AS LOGGED. No opacity and no
+//      p^t is logged, so the [MCNX-INT-01] draw law -ln(1 - u) p^t/(kappa nu)
+//      is not recomputed here (selftest rows 106..113 and `stats-beam` hold
+//      it), and a zero opacity is checked only as "the sentinel decodes to
+//      +inf and that channel never wins".
+//  (c) A cell-exit row with dt = 0 (a signed zero, the half-open boundary
+//      convention of dt_to_cell_exit) is legal.
+//  (d) A missing terminator is detectable only when the packet logs a later
+//      row: the row-less exits above leave a non-terminal last row by design.
+//
 // Free of cctk.h and CarpetX includes.
 
 #include "mcnux_interactions.hxx"
@@ -230,10 +264,35 @@ make_event_row(const std::uint64_t q, const std::uint32_t e, const int kind,
   return r;
 }
 
-// Per-row audit against the [MCNX-INT-06] and [MCNX-TRP-07] draw maps.
-// Returns 0 for a conforming row, otherwise the code of the first violated
-// rule. The codes are append-only. No rule here reads the four kinematic
-// columns: recomputing the competition from them is a separate audit.
+// The row kind compete_episode's outcome corresponds to.
+constexpr int event_kind_of(const EpisodeEnd end) noexcept {
+  return end == EpisodeEnd::Scatter    ? event_kind_scatter
+         : end == EpisodeEnd::Absorb   ? event_kind_absorb
+         : end == EpisodeEnd::CellExit ? event_kind_cell_exit
+                                       : event_kind_step_end;
+}
+
+// Re-run the [MCNX-INT-02] competition from a discrete row's own columns:
+// the logged dt is the competition's dt_event bitwise, and the kind is the
+// competition's (an escape row may hold any outcome: the post-segment domain
+// exit overrides it). The one competition is compete_episode itself, so the
+// min rule, the strict-precedence rule and tie -> scatter are the kernel's.
+// A non-finite column fails the dt comparison.
+constexpr bool event_row_recomputes(const EventRow &r) noexcept {
+  const EpisodeOutcome o = compete_episode(
+      event_time_decode(r.v[ev_col_dt_s]), event_time_decode(r.v[ev_col_dt_a]),
+      event_time_decode(r.v[ev_col_dt_exit]),
+      event_time_decode(r.v[ev_col_dt_rem]));
+  return o.dt_event == r.v[ev_col_dt] &&
+         (r.v[ev_col_kind] == double(event_kind_escape) ||
+          r.v[ev_col_kind] == double(event_kind_of(o.kind)));
+}
+
+// Per-row audit against the [MCNX-INT-06] and [MCNX-TRP-07] draw maps and,
+// for a discrete row, the [MCNX-INT-02] competition recomputed from its four
+// kinematic columns. Returns 0 for a conforming row, otherwise the code of
+// the first violated rule. The codes are append-only, and the competition
+// rule is tested last, so codes 1..8 keep precedence.
 inline constexpr int event_row_ok = 0;
 inline constexpr int event_row_bad_key = 1;      // q or e not a valid key
 inline constexpr int event_row_bad_kind = 2;     // unknown kind code
@@ -243,6 +302,8 @@ inline constexpr int event_row_bad_direction = 5; // u2/u3 != u(S,q,e,2/3)
 inline constexpr int event_row_extra_draw = 6;   // undrawn slot holds a draw
 inline constexpr int event_row_bad_residual = 7; // above the 1e-14 bound
 inline constexpr int event_row_bad_diffusion = 8; // u0..u4 != u(S,q,e,0..4)
+// kind or dt is not compete_episode(dt_s, dt_a, dt_exit, dt_rem) as logged
+inline constexpr int event_row_bad_competition = 9;
 
 constexpr int event_row_violation(const std::uint64_t S,
                                   const EventRow &r) noexcept {
@@ -310,7 +371,167 @@ constexpr int event_row_violation(const std::uint64_t S,
     if (r.v[ev_col_res_nu] != 0.0 || r.v[ev_col_res_null] != 0.0)
       return event_row_bad_residual;
   }
+
+  // The outcome and the segment length are the competition's.
+  if (!event_row_recomputes(r))
+    return event_row_bad_competition;
   return event_row_ok;
+}
+
+// ---------------------------------------------------------------------------
+// Cell-face rule of a cell-exit row
+// ---------------------------------------------------------------------------
+// A cell-exit episode advances the packet by the inflated exit time, so its
+// post-episode position sits on the face it crossed, on the far side by at
+// most (cell_exit_inflate - 1) of the distance travelled (<= one cell width
+// along that axis), plus the roundoff of the push. The roundoff scales with
+// the coordinate magnitude, not with the cell, so the bound is absolute and
+// two-sided per axis:
+//     (cell_exit_inflate - 1) dx_d
+//         + event_face_roundoff_ulps eps max(|prob_lo_d|, |prob_hi_d|, dx_d).
+// It is NOT relative to the coordinate: a row on the face x_d = 0 holds a
+// coordinate of order 1e-17.
+inline constexpr double event_face_roundoff_ulps = 8.0;
+
+constexpr double event_face_bound(const double prob_lo, const double prob_hi,
+                                  const double dx) noexcept {
+  const double alo = prob_lo < 0.0 ? -prob_lo : prob_lo;
+  const double ahi = prob_hi < 0.0 ? -prob_hi : prob_hi;
+  double scale = alo > ahi ? alo : ahi;
+  if (dx > scale)
+    scale = dx;
+  return (cell_exit_inflate - 1.0) * dx +
+         event_face_roundoff_ulps * std::numeric_limits<double>::epsilon() *
+             scale;
+}
+
+// Distance from x to the nearest face plane prob_lo + n dx along one axis.
+// The plane is formed as the kernel forms its faces (prob_lo + ic * dx,
+// mcnux_advance.hxx), so a position bitwise on a face gives 0. A position
+// with no representable face index (or a non-finite one) gives the largest
+// double, which no bound admits.
+constexpr double event_face_residual(const double x, const double prob_lo,
+                                     const double dx) noexcept {
+  const double r = (x - prob_lo) / dx;
+  if (!(r > -4503599627370496.0 && r < 4503599627370496.0))
+    return std::numeric_limits<double>::max();
+  const long long n = static_cast<long long>(r >= 0.0 ? r + 0.5 : r - 0.5);
+  const double off = x - (prob_lo + double(n) * dx);
+  return off < 0.0 ? -off : off;
+}
+
+// The axis on which the position is closest to a face, measured in units of
+// that axis's bound.
+struct EventFaceCheck {
+  double residual; // |x_d - face| on that axis
+  double bound;    // event_face_bound of that axis
+  int axis;
+  constexpr bool on_face() const noexcept { return residual <= bound; }
+};
+
+constexpr EventFaceCheck event_face_check(const double x[3],
+                                          const double prob_lo[3],
+                                          const double prob_hi[3],
+                                          const double dx[3]) noexcept {
+  EventFaceCheck best{event_face_residual(x[0], prob_lo[0], dx[0]),
+                      event_face_bound(prob_lo[0], prob_hi[0], dx[0]), 0};
+  for (int d = 1; d < 3; ++d) {
+    const double res = event_face_residual(x[d], prob_lo[d], dx[d]);
+    const double bnd = event_face_bound(prob_lo[d], prob_hi[d], dx[d]);
+    // res / bnd < best.residual / best.bound, without the divisions (the
+    // bounds are positive and of machine-epsilon size).
+    if (res * best.bound < best.residual * bnd)
+      best = EventFaceCheck{res, bnd, d};
+  }
+  return best;
+}
+
+constexpr EventFaceCheck event_row_face_check(const EventRow &r,
+                                              const double prob_lo[3],
+                                              const double prob_hi[3],
+                                              const double dx[3]) noexcept {
+  const double x[3] = {r.v[ev_col_x], r.v[ev_col_y], r.v[ev_col_z]};
+  return event_face_check(x, prob_lo, prob_hi, dx);
+}
+
+// ---------------------------------------------------------------------------
+// Per-packet sequence rules
+// ---------------------------------------------------------------------------
+// What the audit remembers about one packet between rows and steps. The
+// value-initialized trace (seen == false) is a packet with no row yet.
+struct PacketTrace {
+  bool seen;
+  std::uint32_t last_e;
+  double w;
+  double species;
+  bool removed;      // an absorb or escape row has been seen
+  int step_end_iter; // iteration of the last step-end row, or -1
+  int prev_kind;     // kind of the previous row
+  int prev_iter;     // iteration of the previous row
+};
+
+inline constexpr PacketTrace packet_trace_empty{false, 0u,  0.0, 0.0,
+                                                false, -1, 0,   -1};
+
+// Codes of the first violated sequence rule, append-only. The rules are
+// tested in this order.
+inline constexpr int event_seq_ok = 0;
+inline constexpr int event_seq_first_e = 1;       // first episode is not e = 1
+inline constexpr int event_seq_after_removal = 2; // row after absorb / escape
+inline constexpr int event_seq_after_step_end = 3; // row after step end, same step
+inline constexpr int event_seq_e_gap = 4;         // e did not advance by 1
+inline constexpr int event_seq_changed = 5;       // weight or species changed
+// The previous row left the packet mid-step (scatter or cell exit), yet this
+// row belongs to a later step: the earlier step never ended. A packet's step
+// ends with a step-end, absorb or escape row, OR the packet logs no later
+// row (the row-less exits remove the packet or are fatal). Not applied when
+// either row is a diffusion row: whether a diffusion row ends its packet's
+// step is the rule of the diffusion episode's own task.
+inline constexpr int event_seq_no_terminator = 6;
+
+// `row` must already have passed event_row_violation (valid key and kind).
+// `iteration` is the transport step the row was logged in.
+constexpr int event_sequence_violation(const PacketTrace &t,
+                                       const EventRow &row,
+                                       const int iteration) noexcept {
+  const std::uint32_t e = static_cast<std::uint32_t>(row.v[ev_col_e]);
+  // Creation leaves e = 0, so the first episode of any packet is e = 1.
+  if (!t.seen)
+    return e == 1u ? event_seq_ok : event_seq_first_e;
+  if (t.removed)
+    return event_seq_after_removal;
+  if (t.step_end_iter == iteration)
+    return event_seq_after_step_end;
+  if (e != t.last_e + 1u)
+    return event_seq_e_gap;
+  if (row.v[ev_col_w] != t.w || row.v[ev_col_species] != t.species)
+    return event_seq_changed;
+  if ((t.prev_kind == event_kind_scatter ||
+       t.prev_kind == event_kind_cell_exit) &&
+      row.v[ev_col_kind] != double(event_kind_diffusion) &&
+      iteration > t.prev_iter)
+    return event_seq_no_terminator;
+  return event_seq_ok;
+}
+
+// The trace after a row that event_sequence_violation accepted.
+constexpr PacketTrace event_sequence_advance(PacketTrace t,
+                                             const EventRow &row,
+                                             const int iteration) noexcept {
+  const int kind = static_cast<int>(row.v[ev_col_kind]);
+  if (!t.seen) {
+    t.seen = true;
+    t.w = row.v[ev_col_w];
+    t.species = row.v[ev_col_species];
+  }
+  t.last_e = static_cast<std::uint32_t>(row.v[ev_col_e]);
+  if (kind == event_kind_absorb || kind == event_kind_escape)
+    t.removed = true;
+  if (kind == event_kind_step_end)
+    t.step_end_iter = iteration;
+  t.prev_kind = kind;
+  t.prev_iter = iteration;
+  return t;
 }
 
 // Host side (mcnux_eventlog.cxx, the owner of the per-step record).
@@ -361,27 +582,6 @@ constexpr EvtKinematics evt_kinematics(const int kind) {
   if (kind == event_kind_step_end)
     return {evt_dt, 0.5, 0.125, 0.25};
   return {0.5, evt_dt, 0.125, 0.25}; // cell exit, escape
-}
-
-// The row kind compete_episode's outcome corresponds to.
-constexpr int evt_kind_of(const EpisodeEnd end) {
-  return end == EpisodeEnd::Scatter    ? event_kind_scatter
-         : end == EpisodeEnd::Absorb   ? event_kind_absorb
-         : end == EpisodeEnd::CellExit ? event_kind_cell_exit
-                                       : event_kind_step_end;
-}
-
-// Re-run the competition from a discrete row's own columns: the logged dt
-// is the competition's dt_event bitwise, and the kind is the competition's
-// (an escape row may hold any outcome).
-constexpr bool evt_recomputes(const EventRow &r) {
-  const EpisodeOutcome o = compete_episode(
-      event_time_decode(r.v[ev_col_dt_s]), event_time_decode(r.v[ev_col_dt_a]),
-      event_time_decode(r.v[ev_col_dt_exit]),
-      event_time_decode(r.v[ev_col_dt_rem]));
-  return o.dt_event == r.v[ev_col_dt] &&
-         (r.v[ev_col_kind] == double(event_kind_escape) ||
-          r.v[ev_col_kind] == double(evt_kind_of(o.kind)));
 }
 
 constexpr EventRow evt_row_at(const int kind, const std::uint32_t e_key,
@@ -441,6 +641,86 @@ inline constexpr EventRow evt_transparent_cell =
 inline constexpr EventRow evt_transparent_step =
     evt_row_at(event_kind_step_end, evt_e, false, 0.0,
                {evt_dt, 0.5, evt_inf, evt_inf});
+
+// A sequence-fixture row: kind's conforming row with its e replaced (the
+// sequence rules read e, kind, w and species only).
+constexpr EventRow evt_seq_row(const int kind, const std::uint32_t e) {
+  if (kind == event_kind_diffusion)
+    return evt_with(evt_good_diffusion, ev_col_e, double(e));
+  const bool sc = kind == event_kind_scatter;
+  return evt_with(evt_row(kind, evt_e, sc, sc ? 2.0e-16 : 0.0), ev_col_e,
+                  double(e));
+}
+
+// Fold the sequence rules over one packet's (row, iteration) pairs, as
+// MCNuX_EventLog does: the code of the first rejected row, or event_seq_ok.
+struct EvtStep {
+  EventRow row;
+  int iteration;
+};
+
+constexpr int evt_sequence_code(const EvtStep *const steps, const int n) {
+  PacketTrace t = packet_trace_empty;
+  for (int i = 0; i < n; ++i) {
+    const int code =
+        event_sequence_violation(t, steps[i].row, steps[i].iteration);
+    if (code != event_seq_ok)
+      return code;
+    t = event_sequence_advance(t, steps[i].row, steps[i].iteration);
+  }
+  return event_seq_ok;
+}
+
+constexpr int evt_seq1(const int k1, const std::uint32_t e1, const int i1) {
+  const EvtStep s[1] = {{evt_seq_row(k1, e1), i1}};
+  return evt_sequence_code(s, 1);
+}
+
+constexpr int evt_seq2(const int k1, const int i1, const int k2,
+                       const int i2) {
+  const EvtStep s[2] = {{evt_seq_row(k1, 1u), i1}, {evt_seq_row(k2, 2u), i2}};
+  return evt_sequence_code(s, 2);
+}
+
+constexpr int evt_seq3(const int k1, const int i1, const int k2, const int i2,
+                       const int k3, const int i3) {
+  const EvtStep s[3] = {{evt_seq_row(k1, 1u), i1},
+                        {evt_seq_row(k2, 2u), i2},
+                        {evt_seq_row(k3, 3u), i3}};
+  return evt_sequence_code(s, 3);
+}
+
+// Two rows of one packet in consecutive steps, the second one altered.
+constexpr int evt_seq2_altered(const std::uint32_t e2, const int col,
+                               const double value) {
+  const EvtStep s[2] = {
+      {evt_seq_row(event_kind_step_end, 1u), 1},
+      {evt_with(evt_seq_row(event_kind_cell_exit, e2), col, value), 2}};
+  return evt_sequence_code(s, 2);
+}
+
+// Face-rule geometry: the domain [-1, 1]^3 in cells of 0.25 (binary-exact
+// faces), and the face check of one position in it.
+constexpr EventFaceCheck evt_face(const double x, const double y,
+                                  const double z) {
+  const double lo[3] = {-1.0, -1.0, -1.0};
+  const double hi[3] = {1.0, 1.0, 1.0};
+  const double dx[3] = {0.25, 0.25, 0.25};
+  const double pos[3] = {x, y, z};
+  return event_face_check(pos, lo, hi, dx);
+}
+
+// The face check of a row's position columns in the same geometry.
+constexpr EventFaceCheck evt_row_face(const EventRow &r) {
+  const double lo[3] = {-1.0, -1.0, -1.0};
+  const double hi[3] = {1.0, 1.0, 1.0};
+  const double dx[3] = {0.25, 0.25, 0.25};
+  return event_row_face_check(r, lo, hi, dx);
+}
+
+// One ulp of a double just below 0.25, and of one just above it.
+inline constexpr double evt_ulp_below_quarter = 0x1p-55;
+inline constexpr double evt_ulp_above_quarter = 0x1p-54;
 
 } // namespace detail
 
@@ -615,22 +895,22 @@ static_assert(event_row_violation(
 // The kinematic columns: each discrete row carries what its competition
 // needs, and the never-fires sentinel keeps the log finite.
 static_assert(
-    detail::evt_recomputes(detail::evt_good_scatter) &&
-        detail::evt_recomputes(detail::evt_good_cell) &&
-        detail::evt_recomputes(
+    event_row_recomputes(detail::evt_good_scatter) &&
+        event_row_recomputes(detail::evt_good_cell) &&
+        event_row_recomputes(
             detail::evt_row(event_kind_absorb, detail::evt_e, false, 0.0)) &&
-        detail::evt_recomputes(
+        event_row_recomputes(
             detail::evt_row(event_kind_step_end, detail::evt_e, false, 0.0)) &&
-        detail::evt_recomputes(
+        event_row_recomputes(
             detail::evt_row(event_kind_escape, detail::evt_e, false, 0.0)),
     "[MCNX-INT-02] compete_episode on a discrete row's logged dt_s, dt_a, "
     "dt_exit, dt_rem returns the row's kind and its dt bitwise");
 static_assert(
-    !detail::evt_recomputes(detail::evt_with(detail::evt_good_scatter,
+    !event_row_recomputes(detail::evt_with(detail::evt_good_scatter,
                                              ev_col_dt_a, 0.03125)) &&
-        !detail::evt_recomputes(detail::evt_with(detail::evt_good_cell,
+        !event_row_recomputes(detail::evt_with(detail::evt_good_cell,
                                                  ev_col_dt_rem, 0.03125)) &&
-        !detail::evt_recomputes(detail::evt_swapped(detail::evt_good_scatter,
+        !event_row_recomputes(detail::evt_swapped(detail::evt_good_scatter,
                                                     ev_col_dt_s,
                                                     ev_col_dt_exit)),
     "the recomputation tells a row whose kinematic columns do not give its "
@@ -651,8 +931,8 @@ static_assert(detail::evt_transparent_cell.v[ev_col_dt_s] == event_dt_never &&
                       event_dt_never &&
                   detail::evt_transparent_cell.v[ev_col_dt_exit] ==
                       detail::evt_dt &&
-                  detail::evt_recomputes(detail::evt_transparent_cell) &&
-                  detail::evt_recomputes(detail::evt_transparent_step) &&
+                  event_row_recomputes(detail::evt_transparent_cell) &&
+                  event_row_recomputes(detail::evt_transparent_step) &&
                   event_row_violation(detail::evt_S,
                                       detail::evt_transparent_cell) ==
                       event_row_ok &&
@@ -661,6 +941,259 @@ static_assert(detail::evt_transparent_cell.v[ev_col_dt_s] == event_dt_never &&
                       event_row_ok,
               "a zero-opacity episode logs both channel times as the "
               "sentinel, and its decoded row still gives cell exit / step end");
+
+// ---------------------------------------------------------------------------
+// The episode kinematics / competition audit: planted violations.
+// ---------------------------------------------------------------------------
+
+// Wrong winner, through the per-row audit itself (code 9).
+static_assert(
+    event_row_violation(detail::evt_S,
+                        detail::evt_with(detail::evt_good_cell, ev_col_kind,
+                                         double(event_kind_step_end))) ==
+            event_row_bad_competition &&
+        event_row_violation(
+            detail::evt_S,
+            detail::evt_with(
+                detail::evt_row(event_kind_step_end, detail::evt_e, false,
+                                0.0),
+                ev_col_kind, double(event_kind_cell_exit))) ==
+            event_row_bad_competition &&
+        event_row_violation(
+            detail::evt_S,
+            detail::evt_with(
+                detail::evt_row(event_kind_absorb, detail::evt_e, false, 0.0),
+                ev_col_kind, double(event_kind_cell_exit))) ==
+            event_row_bad_competition,
+    "[MCNX-INT-02] the audit rejects an eventless row whose logged outcome "
+    "is not the one its own dt_exit / dt_rem give, and an absorption logged "
+    "as a cell exit");
+static_assert(
+    event_row_violation(detail::evt_S,
+                        detail::evt_with(detail::evt_good_scatter,
+                                         ev_col_dt_a, 0.03125)) ==
+            event_row_bad_competition &&
+        event_row_violation(
+            detail::evt_S,
+            detail::evt_swapped(detail::evt_good_scatter, ev_col_dt_s,
+                                ev_col_dt_exit)) == event_row_bad_competition,
+    "[MCNX-INT-02] the audit rejects a scattering row whose absorption time "
+    "was the shorter, or whose cell exit preceded the scattering");
+static_assert(
+    event_row_violation(
+        detail::evt_S,
+        detail::evt_row_at(event_kind_scatter, detail::evt_e, true, 2.0e-16,
+                           {0.5, 0.25, detail::evt_dt, detail::evt_dt})) ==
+            event_row_ok &&
+        event_row_violation(
+            detail::evt_S,
+            detail::evt_row_at(event_kind_absorb, detail::evt_e, false, 0.0,
+                               {0.5, 0.25, detail::evt_dt, detail::evt_dt})) ==
+            event_row_bad_competition,
+    "[MCNX-INT-02] a bitwise dt_s == dt_a tie is a scattering: the audit "
+    "accepts it logged as scatter and rejects it logged as absorb");
+static_assert(
+    event_row_violation(
+        detail::evt_S,
+        detail::evt_row_at(event_kind_absorb, detail::evt_e, false, 0.0,
+                           {0.5, detail::evt_dt, detail::evt_inf,
+                            detail::evt_inf})) == event_row_bad_competition &&
+        event_row_violation(
+            detail::evt_S,
+            detail::evt_row_at(event_kind_absorb, detail::evt_e, false, 0.0,
+                               {0.5, 0.25, detail::evt_dt,
+                                detail::evt_inf})) ==
+            event_row_bad_competition &&
+        event_row_violation(
+            detail::evt_S,
+            detail::evt_row_at(event_kind_scatter, detail::evt_e, true,
+                               2.0e-16,
+                               {0.5, 0.25, detail::evt_dt,
+                                detail::evt_inf})) == event_row_ok,
+    "[MCNX-INT-01]/[MCNX-INT-02] a zero-opacity channel never wins: with "
+    "both sentinels the row cannot be an absorption, and with a transparent "
+    "absorption channel only scattering can fire");
+static_assert(
+    event_row_violation(detail::evt_S,
+                        detail::evt_with(detail::evt_good_cell, ev_col_dt,
+                                         0.125)) ==
+            event_row_bad_competition &&
+        event_row_violation(detail::evt_S,
+                            detail::evt_with(detail::evt_good_scatter,
+                                             ev_col_dt, 0.03125)) ==
+            event_row_bad_competition &&
+        event_row_violation(detail::evt_S,
+                            detail::evt_with(detail::evt_good_cell,
+                                             ev_col_dt_rem, 0.03125)) ==
+            event_row_bad_competition,
+    "[MCNX-INT-02] the audit rejects a segment length that is not the "
+    "recomputed dt_event bitwise");
+static_assert(
+    event_row_violation(
+        detail::evt_S,
+        detail::evt_row_at(event_kind_escape, detail::evt_e, false, 0.0,
+                           detail::evt_kinematics(event_kind_scatter))) ==
+            event_row_ok &&
+        event_row_violation(
+            detail::evt_S,
+            detail::evt_row_at(event_kind_escape, detail::evt_e, false, 0.0,
+                               detail::evt_kinematics(event_kind_step_end))) ==
+            event_row_ok &&
+        event_row_violation(
+            detail::evt_S,
+            detail::evt_with(
+                detail::evt_row_at(event_kind_escape, detail::evt_e, false,
+                                   0.0,
+                                   detail::evt_kinematics(event_kind_scatter)),
+                ev_col_dt, 0.125)) == event_row_bad_competition,
+    "an escape row may hold any competition winner (the domain exit "
+    "overrides it), but its dt is still the recomputed dt_event");
+static_assert(
+    event_row_violation(detail::evt_S,
+                        detail::evt_with(detail::evt_good_diffusion,
+                                         ev_col_dt, 0.125)) == event_row_ok &&
+        event_row_violation(detail::evt_S,
+                            detail::evt_with(detail::evt_good_cell,
+                                             ev_col_u4, 0.5)) ==
+            event_row_extra_draw &&
+        event_row_bad_competition == 9,
+    "the competition rule skips diffusion rows (their four slots are "
+    "payload) and is tested after codes 1..8");
+static_assert(
+    event_row_violation(
+        detail::evt_S,
+        detail::evt_row_at(event_kind_cell_exit, detail::evt_e, false, 0.0,
+                           {0.5, 0.0, 0.125, 0.25})) ==
+            event_row_bad_competition &&
+        event_row_violation(
+            detail::evt_S,
+            detail::evt_with(
+                detail::evt_row_at(event_kind_cell_exit, detail::evt_e, false,
+                                   0.0, {0.5, 0.0, 0.125, 0.25}),
+                ev_col_dt, 0.0)) == event_row_ok,
+    "a cell-exit row with dt = 0 is legal when its logged exit bound is 0");
+
+// Missing terminator, and rows after a removal.
+static_assert(
+    detail::evt_seq2(event_kind_scatter, 1, event_kind_cell_exit, 2) ==
+            event_seq_no_terminator &&
+        detail::evt_seq2(event_kind_cell_exit, 1, event_kind_step_end, 2) ==
+            event_seq_no_terminator &&
+        detail::evt_seq2(event_kind_cell_exit, 1, event_kind_absorb, 4) ==
+            event_seq_no_terminator &&
+        detail::evt_seq3(event_kind_step_end, 1, event_kind_scatter, 2,
+                         event_kind_scatter, 3) == event_seq_no_terminator,
+    "[MCNX-INT-02] the audit rejects a packet whose step ended on a scatter "
+    "or cell-exit row and that logs a row in a later step");
+static_assert(
+    detail::evt_seq2(event_kind_scatter, 1, event_kind_cell_exit, 1) ==
+            event_seq_ok &&
+        detail::evt_seq2(event_kind_cell_exit, 1, event_kind_scatter, 1) ==
+            event_seq_ok &&
+        detail::evt_seq1(event_kind_cell_exit, 1u, 1) == event_seq_ok &&
+        detail::evt_seq1(event_kind_scatter, 1u, 1) == event_seq_ok &&
+        detail::evt_seq3(event_kind_scatter, 1, event_kind_cell_exit, 1,
+                         event_kind_step_end, 1) == event_seq_ok &&
+        detail::evt_seq3(event_kind_step_end, 1, event_kind_cell_exit, 2,
+                         event_kind_absorb, 2) == event_seq_ok &&
+        detail::evt_seq3(event_kind_step_end, 1, event_kind_step_end, 2,
+                         event_kind_escape, 3) == event_seq_ok,
+    "a step may hold scatter and cell-exit rows before its terminator, and "
+    "a non-terminal last row with nothing after it is the row-less exit: "
+    "both are accepted");
+static_assert(
+    detail::evt_seq2(event_kind_absorb, 1, event_kind_cell_exit, 1) ==
+            event_seq_after_removal &&
+        detail::evt_seq2(event_kind_absorb, 1, event_kind_step_end, 2) ==
+            event_seq_after_removal &&
+        detail::evt_seq2(event_kind_escape, 1, event_kind_scatter, 1) ==
+            event_seq_after_removal &&
+        detail::evt_seq2(event_kind_escape, 1, event_kind_cell_exit, 2) ==
+            event_seq_after_removal &&
+        detail::evt_seq3(event_kind_cell_exit, 1, event_kind_absorb, 1,
+                         event_kind_diffusion, 2) == event_seq_after_removal,
+    "[MCNX-INT-03], [MCNX-GPU-04] the audit rejects any row after an absorb "
+    "row, and any row after an escape row");
+static_assert(
+    detail::evt_seq2(event_kind_step_end, 1, event_kind_cell_exit, 1) ==
+            event_seq_after_step_end &&
+        detail::evt_seq2(event_kind_step_end, 1, event_kind_cell_exit, 2) ==
+            event_seq_ok &&
+        detail::evt_seq1(event_kind_cell_exit, 2u, 1) == event_seq_first_e &&
+        detail::evt_seq2_altered(3u, ev_col_w, 1.25) == event_seq_e_gap &&
+        detail::evt_seq2_altered(1u, ev_col_w, 1.25) == event_seq_e_gap &&
+        detail::evt_seq2_altered(2u, ev_col_w, 1.25) == event_seq_ok &&
+        detail::evt_seq2_altered(2u, ev_col_w, 2.5) == event_seq_changed &&
+        detail::evt_seq2_altered(2u, ev_col_species, 1.0) ==
+            event_seq_changed,
+    "the sequence rules the audit already had: no row after a step-end row "
+    "of the same step, first e = 1, e + 1 with none missing or repeated, "
+    "constant weight and species");
+static_assert(
+    detail::evt_seq2(event_kind_cell_exit, 1, event_kind_diffusion, 2) ==
+            event_seq_ok &&
+        detail::evt_seq2(event_kind_diffusion, 1, event_kind_cell_exit, 2) ==
+            event_seq_ok,
+    "the terminator rule is not applied next to a diffusion row");
+
+// Cell-face rule.
+static_assert(
+    detail::evt_face(0.25, 0.1, 0.6).on_face() &&
+        detail::evt_face(0.25, 0.1, 0.6).residual == 0.0 &&
+        detail::evt_face(0.25, 0.1, 0.6).axis == 0 &&
+        detail::evt_face(0.1, 0.6, -0.75).on_face() &&
+        detail::evt_face(0.1, 0.6, -0.75).axis == 2 &&
+        detail::evt_face(0.1, -1.0, 0.6).on_face() &&
+        detail::evt_face(0.1, 1.0, 0.6).residual == 0.0,
+    "a position bitwise on a cell face, on any axis and on the domain "
+    "boundary, has residual 0");
+static_assert(
+    detail::evt_face(0.25 - detail::evt_ulp_below_quarter, 0.1, 0.6)
+            .on_face() &&
+        detail::evt_face(0.25 - detail::evt_ulp_below_quarter, 0.1, 0.6)
+                .residual == detail::evt_ulp_below_quarter &&
+        detail::evt_face(0.25 + detail::evt_ulp_above_quarter, 0.1, 0.6)
+            .on_face() &&
+        detail::evt_face(0.1, 6.9e-18, 0.6).on_face() &&
+        detail::evt_face(0.1, -6.9e-18, 0.6).axis == 1 &&
+        detail::evt_face(0.1, 0.6,
+                         0.25 * cell_exit_inflate)
+            .on_face(),
+    "a position one ulp either side of a face, one of order 1e-17 beside "
+    "the face at 0, and the inflated overshoot of a whole cell are on the "
+    "face within the bound");
+static_assert(
+    !detail::evt_face(0.125, 0.375, -0.625).on_face() &&
+        detail::evt_face(0.125, 0.375, -0.625).residual == 0.125 &&
+        !detail::evt_face(0.1, 0.6, 0.3).on_face() &&
+        !detail::evt_face(0.25 + 1.0e-14, 0.1, 0.6).on_face() &&
+        !detail::evt_face(0.25 - 1.0e-14, 0.1, 0.6).on_face() &&
+        !detail::evt_face(0.1, 1.0e-14, 0.6).on_face(),
+    "the face rule rejects a mid-cell position and one 1e-14 off a face");
+static_assert(
+    event_face_bound(-1.0, 1.0, 0.25) ==
+            (cell_exit_inflate - 1.0) * 0.25 +
+                event_face_roundoff_ulps *
+                    std::numeric_limits<double>::epsilon() &&
+        event_face_bound(-1.0, 1.0, 0.25) < 1.0e-14 &&
+        cell_exit_inflate ==
+            1.0 + 4.0 * std::numeric_limits<double>::epsilon(),
+    "the face bound is the documented exit inflation of one cell plus a few "
+    "ulps of the domain scale: machine tier");
+static_assert(
+    detail::evt_row_face(detail::evt_good_cell).on_face() &&
+        detail::evt_row_face(detail::evt_good_cell).axis == 1 &&
+        detail::evt_row_face(detail::evt_good_cell).residual == 0.0 &&
+        detail::evt_row_face(
+            detail::evt_with(detail::evt_good_cell, ev_col_y, -0.3))
+                .axis == 2 &&
+        !detail::evt_row_face(
+             detail::evt_with(detail::evt_with(detail::evt_good_cell, ev_col_y,
+                                               -0.3),
+                              ev_col_z, 0.4))
+             .on_face(),
+    "the row form of the face check reads the row's position columns "
+    "(the fixture row sits on the faces y = -0.25 and z = 0.5)");
 
 } // namespace MCNuX
 
