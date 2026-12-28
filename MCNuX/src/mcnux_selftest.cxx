@@ -508,6 +508,12 @@
 //                                                 direction in a device
 //                                                 kernel agrees with the
 //                                                 host)
+// 227       diffusion.rng.draw_map                [MCNX-TRP-07] (a diffusion
+//                                                 episode steps e by 1 and
+//                                                 draws exactly u(S, q, e,
+//                                                 k), k = 0..4, in the
+//                                                 order P, cos theta_f,
+//                                                 phi_f, r, phi_2)
 //
 // Tiers, per specs/README.md and the tolerance discussion in mcnux_units.hxx:
 //   * exact   — pass requires a measured error of identically 0 (KATs, the
@@ -750,6 +756,12 @@ void run_battery(Battery &b) {
   // the polar-angle law, the atom pin, and the outgoing unit direction about
   // the free-streaming direction.
   append_diffusion_momentum_rows(b);
+
+  // Row 227 — the diffusion-episode draw map of
+  // specs/trapped-regime-treatment.md [MCNX-TRP-07] through
+  // diffusion_uniforms of mcnux_interactions.hxx: one counter step and the
+  // five unconditional draws, on the host and in a device kernel.
+  append_diffusion_uniforms_rows(b);
 }
 
 // Size of the MCNuX::mcnux_selftest array as declared in interface.ccl.

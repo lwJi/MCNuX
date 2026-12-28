@@ -1,10 +1,12 @@
 // ---------------------------------------------------------------------------
-// Rows 204..226 of the MCNuX unit self-test battery (index -> name table in
+// Rows 204..227 of the MCNuX unit self-test battery (index -> name table in
 // mcnux_selftest.cxx) — the diffusion laws of
 // specs/trapped-regime-treatment.md through mcnux_diffusion.hxx: the
 // two-branch displacement law [MCNX-TRP-08] (rows 204..215,
 // append_diffusion_rows) and the correlated-momentum law [MCNX-TRP-10] (rows
-// 216..226, append_diffusion_momentum_rows).
+// 216..226, append_diffusion_momentum_rows); and the diffusion-episode draw
+// map [MCNX-TRP-07] through diffusion_uniforms of mcnux_interactions.hxx (row
+// 227, append_diffusion_uniforms_rows).
 //
 // The laws' functions are not constexpr (erf, erfc, exp, expm1, sqrt, pow,
 // sin, cos), so their checks are here. Every row is boolean or bitwise, so
@@ -16,6 +18,8 @@
 #include "mcnux_selftest.hxx"
 
 #include "mcnux_diffusion.hxx"
+#include "mcnux_interactions.hxx"
+#include "mcnux_rng.hxx"
 #include "mcnux_tetrad.hxx"
 #include "mcnux_units.hxx"
 
@@ -706,6 +710,130 @@ void append_diffusion_momentum_rows(Battery &b) {
     }
     b.add_boolean("diffusion.momentum.device_host_agreement", ok);
   }
+}
+
+// ---------------------------------------------------------------------------
+// Row 227 — the diffusion-episode draw map [MCNX-TRP-07]
+// ---------------------------------------------------------------------------
+
+namespace {
+
+// One wrapper input: the seed, the packet id, and the event counter before
+// the episode.
+struct UniformsCase {
+  std::uint64_t S, q;
+  int e0;
+};
+
+static_assert(std::is_trivially_copyable<UniformsCase>::value,
+              "cases are copied to the device");
+
+// Two consecutive diffusion episodes of one packet, and the counter after
+// them.
+struct UniformsPair {
+  DiffusionUniforms first, second;
+  int counter;
+};
+
+static_assert(std::is_trivially_copyable<UniformsPair>::value,
+              "results are copied from the device");
+
+// e0 = 0 (the first episode after creation), small counters, and large ones.
+std::vector<UniformsCase> uniforms_cases() {
+  const std::uint64_t S = 1296518744ull;
+  const std::uint64_t q = 0x0123456789ABCDEFull;
+  return {{S, q, 0},
+          {S, q, 1},
+          {S, q, 2},
+          {S, q, 41},
+          {S, q, 1000000},
+          {S, q, 2147483000},
+          {0ull, 0ull, 0},
+          {0xFFFFFFFFFFFFFFFFull, 0xFFFFFFFFFFFFFFFFull, 7},
+          {20260101ull, 1ull, 0},
+          {20260101ull, 0x0000000100000002ull, 123456789}};
+}
+
+// Two calls of the wrapper on one counter, per case, in the execution space
+// of the packet kernels.
+std::vector<UniformsPair>
+device_uniforms(const std::vector<UniformsCase> &cases) {
+  const int count = int(cases.size());
+  amrex::Gpu::DeviceVector<UniformsCase> cases_dev(count);
+  amrex::Gpu::copy(amrex::Gpu::hostToDevice, cases.begin(), cases.end(),
+                   cases_dev.begin());
+  amrex::Gpu::DeviceVector<UniformsPair> staging(count);
+
+  const UniformsCase *const in = cases_dev.data();
+  UniformsPair *const out = staging.data();
+  amrex::ParallelFor(count, [=] AMREX_GPU_DEVICE(int i) noexcept {
+    int counter = in[i].e0;
+    out[i].first = diffusion_uniforms(in[i].S, in[i].q, counter);
+    out[i].second = diffusion_uniforms(in[i].S, in[i].q, counter);
+    out[i].counter = counter;
+  });
+  amrex::Gpu::streamSynchronize(); // before cases_dev and staging go away
+
+  std::vector<UniformsPair> got(count);
+  amrex::Gpu::copy(amrex::Gpu::deviceToHost, staging.begin(), staging.end(),
+                   got.begin());
+  return got;
+}
+
+// The five fields are the direct u(S, q, e, k) calls, k = 0..4 in field
+// order, bitwise.
+bool is_direct_draws(const DiffusionUniforms &d, const UniformsCase &c,
+                     std::uint32_t e) noexcept {
+  return d.e == e && same_bits(d.P, u(c.S, c.q, e, 0u)) &&
+         same_bits(d.u1, u(c.S, c.q, e, 1u)) &&
+         same_bits(d.u2, u(c.S, c.q, e, 2u)) &&
+         same_bits(d.r, u(c.S, c.q, e, 3u)) &&
+         same_bits(d.u_phi, u(c.S, c.q, e, 4u));
+}
+
+} // namespace
+
+void append_diffusion_uniforms_rows(Battery &b) {
+  // Row 227 — each call steps the event counter by exactly 1 and returns
+  // u(S, q, e, k) for k = 0..4 in the order P, cos theta_f, phi_f, r, phi_2,
+  // bitwise, on the host and in a device kernel; the named indices are that
+  // order; and the five draws of an episode are distinct evaluations.
+  const std::vector<UniformsCase> cases = uniforms_cases();
+  const std::vector<UniformsPair> dev = device_uniforms(cases);
+  bool ok = !cases.empty() && dev.size() == cases.size();
+  ok = ok && draw_k_diffusion_P == 0u && draw_k_diffusion_cos_theta == 1u &&
+       draw_k_diffusion_phi == 2u && draw_k_diffusion_r == 3u &&
+       draw_k_diffusion_phi2 == 4u;
+  for (std::size_t i = 0; ok && i < cases.size(); ++i) {
+    const UniformsCase &c = cases[i];
+    const std::uint32_t e1 = std::uint32_t(c.e0) + 1u;
+    const std::uint32_t e2 = e1 + 1u;
+
+    int counter = c.e0;
+    const DiffusionUniforms h1 = diffusion_uniforms(c.S, c.q, counter);
+    ok = counter == c.e0 + 1 && is_direct_draws(h1, c, e1);
+    const DiffusionUniforms h2 = diffusion_uniforms(c.S, c.q, counter);
+    ok = ok && counter == c.e0 + 2 && is_direct_draws(h2, c, e2);
+
+    // The wrapper is a pure function of (S, q, counter): the same inputs give
+    // the same five draws again.
+    int again = c.e0;
+    const DiffusionUniforms h1b = diffusion_uniforms(c.S, c.q, again);
+    ok = ok && again == c.e0 + 1 && is_direct_draws(h1b, c, e1);
+
+    const UniformsPair &g = dev[i];
+    ok = ok && g.counter == c.e0 + 2 && is_direct_draws(g.first, c, e1) &&
+         is_direct_draws(g.second, c, e2);
+
+    // In range, and not one draw repeated across the five slots.
+    const double v[5] = {h1.P, h1.u1, h1.u2, h1.r, h1.u_phi};
+    for (int k = 0; k < 5; ++k) {
+      ok = ok && v[k] >= 0.0 && v[k] < 1.0;
+      for (int j = k + 1; j < 5; ++j)
+        ok = ok && !same_bits(v[k], v[j]);
+    }
+  }
+  b.add_boolean("diffusion.rng.draw_map", ok);
 }
 
 } // namespace MCNuX

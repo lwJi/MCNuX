@@ -40,6 +40,15 @@
 //     bookkeeping; per the repo convention (mcnux_tetrad.hxx: RNG
 //     discipline) the math functions themselves take already-drawn doubles.
 //
+// Also owned here, beside those two wrappers: the diffusion-episode draw map
+// of specs/trapped-regime-treatment.md [MCNX-TRP-07] — diffusion_uniforms(),
+// which increments the event counter e by 1 and returns the five
+// unconditional draws
+//     k = 0 -> P,   k = 1 -> cos theta_f,   k = 2 -> phi_f,
+//     k = 3 -> r,   k = 4 -> phi_2
+// as raw uniforms. It is bookkeeping over u(S, q, e, k) only; the laws that
+// consume the draws are mcnux_diffusion.hxx and mcnux_tetrad.hxx.
+//
 // Coefficient provenance ([MCNX-INT-05]): the opacities enter as
 // already-evaluated plain doubles (kappa_a, kappa_s) from the coefficient
 // interface of specs/opacity-eos-evaluation.md (callers use
@@ -78,7 +87,8 @@
 // unit tests can all include it. The static_asserts at the bottom are the
 // compile-time half of the T18a-core test surface; the runtime half lives in
 // the `unit-selftest` battery (mcnux_selftest_interactions.cxx, rows
-// 106..113, and mcnux_selftest_cellexit.cxx, rows 140..145).
+// 106..113, mcnux_selftest_cellexit.cxx, rows 140..145, and
+// mcnux_selftest_diffusion.cxx, row 227, for diffusion_uniforms).
 
 #include "mcnux_rng.hxx"    // u(S, q, e, k)
 #include "mcnux_tetrad.hxx" // MCNUX_HOST_DEVICE, metric helpers, csqrt
@@ -87,6 +97,7 @@
 #include <cmath>
 #include <cstdint>
 #include <limits>
+#include <type_traits>
 
 namespace MCNuX {
 
@@ -286,6 +297,49 @@ struct ScatterUniforms {
 constexpr ScatterUniforms scatter_uniforms(std::uint64_t S, std::uint64_t q,
                                            std::uint32_t e) noexcept {
   return {u(S, q, e, draw_k_cos_theta), u(S, q, e, draw_k_phi)};
+}
+
+// ---------------------------------------------------------------------------
+// RNG draw map of a diffusion episode  [MCNX-TRP-07]
+// ---------------------------------------------------------------------------
+
+// The pinned draw indices within a diffusion episode, in exactly this order.
+inline constexpr std::uint32_t draw_k_diffusion_P = 0u;         // P
+inline constexpr std::uint32_t draw_k_diffusion_cos_theta = 1u; // cos theta_f
+inline constexpr std::uint32_t draw_k_diffusion_phi = 2u;       // phi_f
+inline constexpr std::uint32_t draw_k_diffusion_r = 3u;         // r
+inline constexpr std::uint32_t draw_k_diffusion_phi2 = 4u;      // phi_2
+
+// The five uniforms of one diffusion episode, in k order, and the event
+// counter value e they were drawn at. They are raw draws in [0, 1), not
+// angles: P goes to diffusion_displacement (mcnux_diffusion.hxx), (u1, u2) to
+// fluid_frame_direction (mcnux_tetrad.hxx) for n_f, and (r, u_phi) to
+// diffusion_momentum_direction (mcnux_diffusion.hxx).
+struct DiffusionUniforms {
+  double P;        // k = 0: displacement draw and branch selector
+  double u1;       // k = 1: cos theta_f of the free-streaming direction
+  double u2;       // k = 2: phi_f of the free-streaming direction
+  double r;        // k = 3: the theta_2 law
+  double u_phi;    // k = 4: phi_2, the azimuth about n_f
+  std::uint32_t e; // the event counter after its increment
+};
+
+// Unlike the two wrappers above, this one owns the counter step: it
+// increments event_counter by exactly 1 and draws all five uniforms at the
+// new value. There is no branch argument because the draws do not depend on
+// the branch of [MCNX-TRP-08]: the no-scatter atom still needs n_f, and there
+// r and phi_2 are consumed but unused. event_counter is an int reference so
+// it binds to the packet's integer attribute directly.
+constexpr DiffusionUniforms diffusion_uniforms(std::uint64_t S, std::uint64_t q,
+                                               int &event_counter) noexcept {
+  ++event_counter;
+  const std::uint32_t e = static_cast<std::uint32_t>(event_counter);
+  return {u(S, q, e, draw_k_diffusion_P),
+          u(S, q, e, draw_k_diffusion_cos_theta),
+          u(S, q, e, draw_k_diffusion_phi),
+          u(S, q, e, draw_k_diffusion_r),
+          u(S, q, e, draw_k_diffusion_phi2),
+          e};
 }
 
 // ---------------------------------------------------------------------------
@@ -521,6 +575,27 @@ constexpr bool draw_map_wrappers_hold() noexcept {
   return true;
 }
 
+// diffusion_uniforms steps the counter by exactly 1 per call and returns the
+// pinned direct u(S, q, e, k) calls, k = 0..4 in field order.
+constexpr bool diffusion_draw_map_holds() noexcept {
+  const std::uint64_t S = 1296518744ull;
+  const std::uint64_t q = 0x0123456789ABCDEFull;
+  for (int e0 = 0; e0 < 3; ++e0) {
+    int counter = e0;
+    for (int step = 1; step <= 2; ++step) {
+      const DiffusionUniforms d = diffusion_uniforms(S, q, counter);
+      const std::uint32_t e = static_cast<std::uint32_t>(e0 + step);
+      if (!(counter == e0 + step && d.e == e))
+        return false;
+      if (!(d.P == u(S, q, e, 0u) && d.u1 == u(S, q, e, 1u) &&
+            d.u2 == u(S, q, e, 2u) && d.r == u(S, q, e, 3u) &&
+            d.u_phi == u(S, q, e, 4u)))
+        return false;
+    }
+  }
+  return true;
+}
+
 } // namespace detail
 
 static_assert(detail::flat_fluid_frame_energy_holds(),
@@ -549,6 +624,22 @@ static_assert(draw_k_scatter_time == 0u && draw_k_absorb_time == 1u &&
                   draw_k_cos_theta == 2u && draw_k_phi == 3u,
               "[MCNX-INT-06] draw-index assignment is pinned: k = 0 u_s, "
               "k = 1 u_a, k = 2 u1, k = 3 u2");
+static_assert(detail::diffusion_draw_map_holds(),
+              "[MCNX-TRP-07] diffusion_uniforms must increment e by exactly 1 "
+              "and return the pinned u(S, q, e, k) evaluations, k = 0..4");
+static_assert(draw_k_diffusion_P == 0u && draw_k_diffusion_cos_theta == 1u &&
+                  draw_k_diffusion_phi == 2u && draw_k_diffusion_r == 3u &&
+                  draw_k_diffusion_phi2 == 4u,
+              "[MCNX-TRP-07] draw-index assignment is pinned: k = 0 P, "
+              "k = 1 cos theta_f, k = 2 phi_f, k = 3 r, k = 4 phi_2");
+static_assert(std::is_trivially_copyable<DiffusionUniforms>::value,
+              "DiffusionUniforms is returned from device kernels");
+static_assert(
+    std::is_same<decltype(&diffusion_uniforms),
+                 DiffusionUniforms (*)(std::uint64_t, std::uint64_t,
+                                       int &) noexcept>::value,
+    "[MCNX-TRP-07] diffusion_uniforms takes the seed, the packet id and the "
+    "event counter only: the five draws do not depend on the branch");
 static_assert(opacity_cgs_to_code(1.0) == length_code_to_cgs,
               "[MCNX-INT-01] kappa[code] = kappa[cm^-1] * length_code_to_cgs "
               "(opacity transforms inversely to a length; the code->cgs "
