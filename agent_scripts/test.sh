@@ -14,10 +14,13 @@
 #     whose golden dir is missing (the harness silently skips it) fails.
 # A third guard runs after a green harness run, because the harness also
 # passes a produced file with one extra data row, an output its golden dir
-# lacks, and an empty golden dir ("0 files identical"):
-#   - file/row floor (agent_scripts/golden_floor.sh): per test, the produced
-#     and golden *.tsv sets must be equal and each file must have the same
-#     number of data rows on both sides; a golden dir without any *.tsv fails.
+# lacks, an empty golden dir ("0 files identical"), and a produced file with
+# more columns than its golden:
+#   - file/row/column floor (agent_scripts/golden_floor.sh): per test, the
+#     produced and golden *.tsv sets must be equal and each file must have the
+#     same number of data rows and the same column count (header fields and
+#     data-row fields, TAB-separated) on both sides; a golden dir without any
+#     *.tsv fails.
 #     MCNX_TEST_CAPTURE=yes (literal "yes", never set in CI) permits exactly
 #     that empty golden dir, for the deliberate capture step of a new test,
 #     and nothing else.
@@ -95,7 +98,7 @@ if [ -f "$summary" ] && grep -Eq 'Number failed *-> *0' "$summary"; then
     echo "  summary: $summary, run log: $log" >&2
     exit 1
   fi
-  # File/row floor: all outputs are fresh here. The roots are passed
+  # File/row/column floor: all outputs are fresh here. The roots are passed
   # explicitly; the companion prints its own summary and violation list.
   if ! "$repo/agent_scripts/golden_floor.sh" \
       --golden-root "$repo/MCNuX/test" \

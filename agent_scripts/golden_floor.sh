@@ -11,7 +11,10 @@
 #       trailing extra row is not compared);
 #   (b) a produced diagnostic output that the test's golden dir lacks (only
 #       files present in the golden dir are compared);
-#   (c) an empty golden dir ("0 files identical").
+#   (c) an empty golden dir ("0 files identical");
+#   (d) a produced file with more columns than its golden (the comparison
+#       stops at the golden's last field: 28-field outputs read green against
+#       23-field goldens).
 #
 # For every <name>.par under the golden root, the golden dir <golden>/<name>/
 # is compared with the produced dir <output>/<name>/ (every MCNuX parfile sets
@@ -21,13 +24,21 @@
 #   - its golden dir holds no *.tsv (c);
 #   - a produced *.tsv is absent from the golden dir (b), or a golden *.tsv
 #     was not produced;
-#   - a file present on both sides differs in its number of data rows (a).
+#   - a file present on both sides differs in its number of data rows (a);
+#   - a file present on both sides differs in its column count (d): the field
+#     count of its "#" header line, or the set of distinct field counts of its
+#     data rows. Either direction fails (appended or dropped column), as does
+#     a header-only change and a single ragged row. Fields are split on TAB
+#     only (the header reads "# 1:iteration<TAB>2:time..."; splitting on
+#     whitespace would count it one wider than its rows). The row widths are
+#     compared as a set, so a pure row-count difference is reported once, by
+#     the row check. A file with no header on both sides compares equal.
 # Files are matched by path relative to the test dir, recursing into
 # subdirectories. Only *.tsv counts (performance.yaml and the like are
 # ignored). A data row is a line that is neither blank nor a comment, by the
-# harness's own rule ^\s*(["#].*)?$. Row counts and file sets are compared,
-# never bytes: byte equality is the harness's job, and some goldens are
-# shared captures of another run.
+# harness's own rule ^\s*(["#].*)?$. File sets, row counts and column counts
+# are compared, never bytes: byte equality is the harness's job, and some
+# goldens are shared captures of another run.
 #
 # Capture switch: MCNX_TEST_CAPTURE=yes (only the literal "yes"; never set in
 # CI) permits the deliberate capture step of a new test, i.e. a golden dir
@@ -45,8 +56,10 @@
 # The roots are options, not environment, so that nothing exported can point
 # the check of test.sh away from the real trees.
 #
-# Limit: an output absent from BOTH the golden dir and the produced dir (one
-# dropped from the parfile before its first capture) cannot be detected here.
+# Limits: an output absent from BOTH the golden dir and the produced dir (one
+# dropped from the parfile before its first capture) cannot be detected here;
+# nor can a renamed or reordered column at equal width (header names are not
+# compared).
 #
 # Prints one summary line in every mode:
 #   - golden floor: <t> tests, <f> files, <r> rows, <e> capture-exempt
@@ -159,10 +172,57 @@ check_file_row_floor() { # <name> <golden dir> <output dir>
   [ ${#violations[@]} -eq "$before" ]
 }
 
+# Column widths of a file as "<header> <rows>": the distinct TAB-separated
+# field counts of its "#" header lines and of its data rows (same line
+# classes as data_rows), each ascending and comma-joined, "-" when the file
+# has no such line
+column_widths() { # <file>
+  awk -F'\t' '
+    /^[[:space:]]*$/ || /^[[:space:]]*"/ { next }
+    /^[[:space:]]*#/ { h[NF] = 1; next }
+    { r[NF] = 1 }
+    function join_widths(a,   max, k, i, s) {
+      max = 0
+      for (k in a) if (k + 0 > max) max = k + 0
+      s = ""
+      for (i = 1; i <= max; i++) if (i in a) s = s (s == "" ? "" : ",") i
+      return s == "" ? "-" : s
+    }
+    END { print join_widths(h), join_widths(r) }
+  ' "$1"
+}
+
+# The column floor: every golden *.tsv that was also produced must agree with
+# its produced file in header field count and in the set of data-row field
+# counts. Missing dirs, unpaired files and the capture-exempt empty golden dir
+# are reported by check_file_row_floor and skipped here; nfiles and nrows are
+# not touched. Returns 0 when the test is clean.
+check_column_floor() { # <name> <golden dir> <output dir>
+  local name="$1" gdir="$2" odir="$3"
+  local before=${#violations[@]}
+  local gset f g o gh gr oh or
+
+  [ -d "$gdir" ] && [ -d "$odir" ] || return 0
+  gset="$(tsv_set "$gdir")"
+
+  while IFS= read -r f; do
+    [ -n "$f" ] || continue
+    [ -f "$odir/$f" ] || continue
+    g=$(column_widths "$gdir/$f")
+    o=$(column_widths "$odir/$f")
+    [ "$g" = "$o" ] && continue
+    gh="${g% *}"; gr="${g#* }"
+    oh="${o% *}"; or="${o#* }"
+    violation "$name" "column count differs in $f: golden header $gh / rows $gr fields, produced header $oh / rows $or fields"
+  done <<< "$gset"
+
+  [ ${#violations[@]} -eq "$before" ]
+}
+
 # The per-test checks, each called as <check> <name> <golden dir> <output dir>
 # and returning 0 on pass. A later per-test audit registers here (X01: the
 # |z| <= 4 audit of the stats-* goldens).
-per_test_checks=(check_file_row_floor)
+per_test_checks=(check_file_row_floor check_column_floor)
 
 if [ ! -d "$golden_root" ]; then
   echo "✗ golden floor: golden root missing: $golden_root" >&2
