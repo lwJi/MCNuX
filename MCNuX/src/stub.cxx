@@ -28,6 +28,7 @@
 #include "mcnux_table_range.hxx"
 #include "mcnux_table_residency.hxx"
 #include "mcnux_tetrad.hxx"
+#include "mcnux_tmunu.hxx"
 #include "mcnux_trp.hxx"
 #include "mcnux_units.hxx"
 

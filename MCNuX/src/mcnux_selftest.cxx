@@ -598,6 +598,25 @@
 //                                                 below 1, large finite W:
 //                                                 accepted, no false
 //                                                 positive)
+// 247       tmunu.q.one_packet                    [MCNX-HYD-06] (one
+//                                                 packet in one cell on
+//                                                 Minkowski: q_{mu nu} =
+//                                                 N p_mu p_nu / (sqrt(gamma)
+//                                                 alpha p^t dV), all ten
+//                                                 components at 1e-14)
+// 248       tmunu.vertex.uniform                  [MCNX-HYD-06] (a uniform
+//                                                 q gives eT(v) = q exactly
+//                                                 at every interior vertex)
+// 249       tmunu.vertex.linear                   [MCNX-HYD-06] (a q linear
+//                                                 in the coordinates is
+//                                                 reproduced at vertices:
+//                                                 dyadic exactly,
+//                                                 non-dyadic at 1e-14)
+// 250       tmunu.vertex.total_identity           [MCNX-HYD-06] (sum over
+//                                                 vertices of the 8-point
+//                                                 average = sum over cells
+//                                                 of q at 1e-14, periodic
+//                                                 block)
 //
 // Tiers, per specs/README.md and the tolerance discussion in mcnux_units.hxx:
 //   * exact   — pass requires a measured error of identically 0 (KATs, the
@@ -868,6 +887,13 @@ void run_battery(Battery &b) {
   // flat and non-flat metrics, and the detection of superluminal and
   // non-finite velocities (runtime rows: no NaN ever enters constexpr code).
   append_fluid_normalization_rows(b);
+
+  // Rows 247..250 — the Tmunu closed forms of
+  // specs/hydro-coupling-source-terms.md [MCNX-HYD-06] through the pure
+  // estimator core of mcnux_tmunu.hxx: the one-packet cell value on
+  // Minkowski, and the 8-point cell-to-vertex average on uniform and linear
+  // fields and in the vertex-total identity (no grid, no TmunuBaseX).
+  append_tmunu_rows(b);
 }
 
 // Size of the MCNuX::mcnux_selftest array as declared in interface.ccl.
