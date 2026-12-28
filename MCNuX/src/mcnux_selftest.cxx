@@ -514,6 +514,35 @@
 //                                                 k), k = 0..4, in the
 //                                                 order P, cos theta_f,
 //                                                 phi_f, r, phi_2)
+// 228       diffusion.legs.time_split_exact       [MCNX-TRP-09] (the two leg
+//                                                 durations sum to Dt_rem
+//                                                 bitwise over the pinned
+//                                                 f_free sweep; the atom
+//                                                 has no advection time)
+// 229       diffusion.legs.flat_static            [MCNX-TRP-09] (flat, static
+//                                                 fluid: no advection, the
+//                                                 displacement is t_free
+//                                                 n_f)
+// 230       diffusion.legs.flat_boosted           [MCNX-TRP-09] (flat, moving
+//                                                 fluid: advection by
+//                                                 (u^i/u^t) t_adv, then a
+//                                                 unit-speed line along
+//                                                 the mapped momentum)
+// 231       diffusion.legs.atom_pure_geodesic     [MCNX-TRP-09] (the atom is
+//                                                 the plain geodesic push
+//                                                 over Dt_rem, bitwise,
+//                                                 on a curved fixture)
+// 232       diffusion.legs.pure_advection         [MCNX-TRP-09] (r_d = 0:
+//                                                 x + (u^i/u^t) Dt_rem to
+//                                                 1e-14, no free leg)
+// 233       diffusion.legs.causal_cap             [MCNX-TRP-09] (flat: the
+//                                                 displacement never
+//                                                 exceeds Dt_rem)
+// 234       diffusion.legs.excursion_outcome      [MCNX-TRP-09],
+//                                                 [MCNX-GPU-05] (a leg
+//                                                 leaving the excursion
+//                                                 bound or the domain
+//                                                 returns that outcome)
 //
 // Tiers, per specs/README.md and the tolerance discussion in mcnux_units.hxx:
 //   * exact   — pass requires a measured error of identically 0 (KATs, the
@@ -762,6 +791,13 @@ void run_battery(Battery &b) {
   // diffusion_uniforms of mcnux_interactions.hxx: one counter step and the
   // five unconditional draws, on the host and in a device kernel.
   append_diffusion_uniforms_rows(b);
+
+  // Rows 228..234 — the two-leg position update of
+  // specs/trapped-regime-treatment.md [MCNX-TRP-09] through diffusion_legs
+  // of mcnux_diffusion_legs.hxx: the exact time split, the advection and
+  // free-streaming displacements on flat and curved vertex data, the atom
+  // and r_d = 0 limits, the causal cap, and the excursion outcomes.
+  append_diffusion_legs_rows(b);
 }
 
 // Size of the MCNuX::mcnux_selftest array as declared in interface.ccl.

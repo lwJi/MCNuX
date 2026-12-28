@@ -46,9 +46,12 @@
 // Nothing here draws a random number: every uniform draw (P of the
 // displacement; r and u_phi of the momentum) is passed in as a plain double
 // (the mcnux_tetrad.hxx convention), and the branches are comparisons on
-// them. Nothing in the episode loop calls these functions yet; the diffusion
-// episode itself ([MCNX-TRP-06], [MCNX-TRP-07], [MCNX-TRP-09], and the
-// tetrad transform and tally of [MCNX-TRP-10]) is later work.
+// them. Nothing in the episode loop calls these functions yet. The two-leg
+// position update of [MCNX-TRP-09] is diffusion_legs() of
+// mcnux_diffusion_legs.hxx (which includes this header, and is not called
+// from the loop either); the diffusion episode itself ([MCNX-TRP-06],
+// [MCNX-TRP-07], and the tetrad transform and tally of [MCNX-TRP-10]) is
+// later work.
 //
 // The displacement functions are not constexpr (std::erf, std::erfc,
 // std::exp, std::expm1, std::sqrt), so their checks are runtime rows 204..215

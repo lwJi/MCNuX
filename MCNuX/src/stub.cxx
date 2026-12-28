@@ -3,6 +3,7 @@
 #include "mcnux_coefficients.hxx"
 #include "mcnux_deposit.hxx"
 #include "mcnux_diffusion.hxx"
+#include "mcnux_diffusion_legs.hxx"
 #include "mcnux_emission.hxx"
 #include "mcnux_escape.hxx"
 #include "mcnux_eventlog.hxx"

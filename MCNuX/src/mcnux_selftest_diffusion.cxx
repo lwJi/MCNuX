@@ -1,12 +1,15 @@
 // ---------------------------------------------------------------------------
-// Rows 204..227 of the MCNuX unit self-test battery (index -> name table in
+// Rows 204..234 of the MCNuX unit self-test battery (index -> name table in
 // mcnux_selftest.cxx) — the diffusion laws of
 // specs/trapped-regime-treatment.md through mcnux_diffusion.hxx: the
 // two-branch displacement law [MCNX-TRP-08] (rows 204..215,
 // append_diffusion_rows) and the correlated-momentum law [MCNX-TRP-10] (rows
-// 216..226, append_diffusion_momentum_rows); and the diffusion-episode draw
+// 216..226, append_diffusion_momentum_rows); the diffusion-episode draw
 // map [MCNX-TRP-07] through diffusion_uniforms of mcnux_interactions.hxx (row
-// 227, append_diffusion_uniforms_rows).
+// 227, append_diffusion_uniforms_rows); and the two-leg position update
+// [MCNX-TRP-09] through diffusion_legs of mcnux_diffusion_legs.hxx (rows
+// 228..234, append_diffusion_legs_rows; host-side, on synthetic in-memory
+// vertex data).
 //
 // The laws' functions are not constexpr (erf, erfc, exp, expm1, sqrt, pow,
 // sin, cos), so their checks are here. Every row is boolean or bitwise, so
@@ -18,6 +21,9 @@
 #include "mcnux_selftest.hxx"
 
 #include "mcnux_diffusion.hxx"
+#include "mcnux_diffusion_legs.hxx"
+#include "mcnux_fluid.hxx"
+#include "mcnux_geodesic.hxx"
 #include "mcnux_interactions.hxx"
 #include "mcnux_rng.hxx"
 #include "mcnux_tetrad.hxx"
@@ -28,8 +34,10 @@
 #include <AMReX_GpuLaunch.H>
 
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
 #include <cstring>
+#include <limits>
 #include <type_traits>
 #include <vector>
 
@@ -834,6 +842,527 @@ void append_diffusion_uniforms_rows(Battery &b) {
     }
   }
   b.add_boolean("diffusion.rng.draw_map", ok);
+}
+
+// ---------------------------------------------------------------------------
+// Rows 228..234 — the two-leg position update [MCNX-TRP-09]
+// ---------------------------------------------------------------------------
+
+namespace {
+
+// Synthetic vertex box for the leg operator: 5 x 5 x 5 vertices (indices
+// 0..4, cells 0..3), anisotropic spacing and an off-origin prob_lo, ten
+// fields in ADMBaseX component order (metric 6, lapse 1, shift 3) held in
+// host buffers wrapped as Array4 views. The pattern of the geodesic rows'
+// fixture (mcnux_selftest_geodesic.cxx), with two differences that the leg
+// operator needs: prob_hi is set (the escape predicate reads it), and every
+// row keeps the positions it gathers at inside cells 0..3 through an
+// ExcursionBound, so no view is indexed out of range.
+struct LegsVertexData {
+  static constexpr int n = 5;
+  static constexpr double prob_lo[3] = {-1.0, -0.5, 0.25};
+  static constexpr double dx[3] = {0.25, 0.5, 0.375};
+  std::vector<double> metric, lapse, shift; // component-major buffers
+
+  // Every field is the affine function a + b . (x, y, z) of the vertex
+  // coordinates (a, b per field from `coef`, ten rows of four). Constant
+  // coefficients give bitwise constant data.
+  explicit LegsVertexData(const double coef[10][4])
+      : metric(std::size_t(n) * n * n * 6), lapse(std::size_t(n) * n * n),
+        shift(std::size_t(n) * n * n * 3) {
+    for (int k = 0; k < n; ++k)
+      for (int j = 0; j < n; ++j)
+        for (int i = 0; i < n; ++i) {
+          const double x = prob_lo[0] + i * dx[0];
+          const double y = prob_lo[1] + j * dx[1];
+          const double z = prob_lo[2] + k * dx[2];
+          for (int c = 0; c < 10; ++c) {
+            const double v =
+                coef[c][0] + coef[c][1] * x + coef[c][2] * y + coef[c][3] * z;
+            if (c < 6)
+              metric[at(i, j, k, c)] = v;
+            else if (c == 6)
+              lapse[at(i, j, k, 0)] = v;
+            else
+              shift[at(i, j, k, c - 7)] = v;
+          }
+        }
+  }
+
+  static std::size_t at(int i, int j, int k, int c) {
+    return std::size_t(i) +
+           std::size_t(n) *
+               (std::size_t(j) +
+                std::size_t(n) * (std::size_t(k) + std::size_t(n) * c));
+  }
+
+  VertexMetricGather gather() const {
+    const amrex::Dim3 lo{0, 0, 0}, hi{n, n, n}; // hi exclusive
+    VertexMetricGather g{};
+    g.metric = amrex::Array4<const amrex::Real>(metric.data(), lo, hi, 6);
+    g.lapse = amrex::Array4<const amrex::Real>(lapse.data(), lo, hi, 1);
+    g.shift = amrex::Array4<const amrex::Real>(shift.data(), lo, hi, 3);
+    for (int d = 0; d < 3; ++d) {
+      g.prob_lo[d] = prob_lo[d];
+      g.prob_hi[d] = prob_lo[d] + (n - 1) * dx[d];
+      g.dx[d] = dx[d];
+    }
+    return g;
+  }
+};
+
+// Minkowski.
+constexpr double legs_flat_coef[10][4] = {
+    {1.0, 0.0, 0.0, 0.0}, {0.0, 0.0, 0.0, 0.0}, {0.0, 0.0, 0.0, 0.0},
+    {1.0, 0.0, 0.0, 0.0}, {0.0, 0.0, 0.0, 0.0}, {1.0, 0.0, 0.0, 0.0},
+    {1.0, 0.0, 0.0, 0.0}, {0.0, 0.0, 0.0, 0.0}, {0.0, 0.0, 0.0, 0.0},
+    {0.0, 0.0, 0.0, 0.0}};
+
+// A curved analytic metric: affine in the coordinates, exact-binary
+// coefficients, diagonally dominant with a positive lapse over the box, and
+// a nonzero shift.
+constexpr double legs_curved_coef[10][4] = {
+    {1.25, 0.0625, -0.03125, 0.03125},   // gxx
+    {0.0625, -0.03125, 0.03125, 0.0625}, // gxy
+    {-0.03125, 0.0625, 0.03125, -0.0625}, // gxz
+    {1.5, -0.125, 0.0625, 0.0625},       // gyy
+    {0.03125, 0.0625, -0.0625, 0.03125}, // gyz
+    {1.125, 0.0625, 0.125, -0.03125},    // gzz
+    {0.875, 0.125, -0.0625, 0.0625},     // alp
+    {0.125, -0.0625, 0.125, 0.0625},     // betax
+    {-0.125, 0.0625, 0.0625, -0.125},    // betay
+    {0.0625, 0.03125, -0.125, 0.0625},   // betaz
+};
+
+// The excursion bounds of the rows, all with the box above as the outer
+// domain: the whole box, its inner 2^3 cells (so that leaving the bound
+// inside the domain is reachable without indexing past the data), and the
+// whole box with one ghost cell of allowance (never gathered in: used only
+// for a position within the bound but outside the domain).
+constexpr ExcursionBound legs_bound_full{{0, 0, 0}, {3, 3, 3}, {0, 0, 0}};
+constexpr ExcursionBound legs_bound_inner{{1, 1, 1}, {2, 2, 2}, {0, 0, 0}};
+constexpr ExcursionBound legs_bound_ghost{{0, 0, 0}, {3, 3, 3}, {1, 1, 1}};
+
+// Start positions: cell (1, 1, 1), well inside; cell 2 and cell 3 in x.
+constexpr double legs_x_mid[3] = {-0.55, 0.45, 0.95};
+constexpr double legs_x_cell2[3] = {-0.3, 0.45, 0.95};
+constexpr double legs_x_cell3[3] = {-0.1, 0.45, 0.95};
+
+// The momentum a packet enters the episode with (arbitrary), and its
+// fluid-frame energy.
+constexpr double legs_p_in[3] = {0.3, -0.4, 0.5};
+constexpr double legs_nu = 1.7;
+
+// The frozen kinematics of the scattering cell: the metric gathered at the
+// start position, the Valencia lift of the fluid velocity v^i there, its
+// tetrad, and the spacetime metric the tetrad is built on.
+struct LegsFluid {
+  double alpha;
+  double beta[3];
+  double v[3];
+  double u4[4];
+  Tetrad tet;
+  SpacetimeMetric gm;
+};
+
+LegsFluid legs_fluid(const VertexMetricGather &g, const double x[3],
+                     const double v[3]) {
+  const MetricSnapshot m = g(x[0], x[1], x[2]);
+  LegsFluid f{};
+  f.alpha = m.alpha;
+  for (int d = 0; d < 3; ++d) {
+    f.beta[d] = m.beta[d];
+    f.v[d] = v[d];
+  }
+  valencia_four_velocity(m.alpha, m.beta, m.g, v, f.u4);
+  f.tet = build_tetrad(m.alpha, m.beta, m.g, f.u4);
+  f.gm = spacetime_metric_from_adm(m.alpha, m.beta, m.g);
+  return f;
+}
+
+// One call of the operator from a start position, with the incoming
+// momentum legs_p_in.
+struct LegsRun {
+  DiffusionLegs r;
+  double x[3];
+  double p[3];
+};
+
+LegsRun legs_run(const VertexMetricGather &g, const ExcursionBound &bound,
+                 const double x0[3], const LegsFluid &fl, double f_free,
+                 bool atom, double u1, double u2, double dt_rem) {
+  LegsRun run{};
+  for (int d = 0; d < 3; ++d) {
+    run.x[d] = x0[d];
+    run.p[d] = legs_p_in[d];
+  }
+  run.r = diffusion_legs(g, bound, run.x, run.p, fl.u4, fl.tet, fl.gm, legs_nu,
+                         f_free, atom, u1, u2, dt_rem);
+  return run;
+}
+
+bool same_bits3(const double a[3], const double b[3]) noexcept {
+  return same_bits(a[0], b[0]) && same_bits(a[1], b[1]) &&
+         same_bits(a[2], b[2]);
+}
+
+// One (f_free, atom) input of the operator sweeps.
+struct LegsFraction {
+  double f;
+  bool atom;
+};
+
+// 0, the atom, the continuous-branch 1, non-representable fractions, and the
+// doubles next to 0 and to 1.
+std::vector<LegsFraction> legs_fractions() {
+  return {{0.0, false},
+          {1.0, true},
+          {1.0, false},
+          {0.1, false},
+          {1.0 / 3.0, false},
+          {0.5, false},
+          {0.7, false},
+          {std::nextafter(0.0, 1.0), false},
+          {1e-9, false},
+          {std::nextafter(1.0, 0.0), false}};
+}
+
+// Direction draws (u1, u2): generic, near both poles, and the equator.
+constexpr double legs_draws[][2] = {{0.31, 0.11}, {0.77, 0.64}, {0.03, 0.93},
+                                    {0.5, 0.37},  {0.999, 0.25}, {0.62, 0.8}};
+
+// Non-representable remainders; the largest keeps every flat trajectory from
+// legs_x_mid inside the inner cells of the box.
+constexpr double legs_dts[] = {0.3, 0.1, 0.23456789};
+
+double norm3(const double a[3]) {
+  return std::sqrt(a[0] * a[0] + a[1] * a[1] + a[2] * a[2]);
+}
+
+} // namespace
+
+void append_diffusion_legs_rows(Battery &b) {
+  const LegsVertexData flat_data(legs_flat_coef);
+  const LegsVertexData curved_data(legs_curved_coef);
+  const VertexMetricGather flat = flat_data.gather();
+  const VertexMetricGather curved = curved_data.gather();
+  const std::vector<LegsFraction> fractions = legs_fractions();
+
+  const double v_static[3] = {0.0, 0.0, 0.0};
+  const double v_boosts[][3] = {{0.3, -0.2, 0.4}, {-0.6, 0.5, 0.1}};
+  const double v_curved[3] = {0.2, -0.1, 0.15};
+
+  // Row 228 — the two durations sum to Dt_rem bitwise and lie in [0, Dt_rem]:
+  // f_free = 0, the atom, the continuous-branch 1, non-representable
+  // fractions, the doubles next to 0 and 1, and a fine sweep k/997, times
+  // non-representable, tiny, huge and zero remainders. The atom has t_adv = 0
+  // and t_free = Dt_rem exactly, whatever f_free is passed with it; f_free =
+  // 0 is all advection. t_free is within half an ulp of Dt_rem (absolute) of
+  // f_free Dt_rem.
+  {
+    bool ok = true;
+    int n = 0;
+    std::vector<double> fs{0.0, 1.0, 0.1, 0.2, 0.3, 1.0 / 3.0, 0.5, 0.6, 0.7,
+                           0.9, 2.0 / 3.0, 1e-20, 1e-9, 1.0 - 1e-9,
+                           std::nextafter(0.0, 1.0), two_m53,
+                           std::nextafter(1.0, 0.0)};
+    for (int k = 0; k <= 997; ++k)
+      fs.push_back(k / 997.0);
+    const double dts[] = {0.3,     0.1,   0.7,   1.0 / 3.0, 0.23456789, 1e-3,
+                          123.456, 1e-17, 1e300, 1e-300,    1.0,        0.0};
+    for (const double dt : dts) {
+      for (const double f : fs) {
+        const DiffusionTimeSplit s = diffusion_time_split(f, false, dt);
+        ok = ok && same_bits(s.t_adv + s.t_free, dt) && s.t_adv >= 0.0 &&
+             s.t_adv <= dt && s.t_free >= 0.0 && s.t_free <= dt &&
+             std::fabs(s.t_free - f * dt) <=
+                 std::numeric_limits<double>::epsilon() * dt;
+        ++n;
+      }
+      for (const double f : {1.0, 0.25, 0.0}) {
+        const DiffusionTimeSplit s = diffusion_time_split(f, true, dt);
+        ok = ok && same_bits(s.t_adv, 0.0) && same_bits(s.t_free, dt);
+      }
+      const DiffusionTimeSplit none = diffusion_time_split(0.0, false, dt);
+      ok = ok && same_bits(none.t_adv, dt) && same_bits(none.t_free, 0.0);
+      const DiffusionTimeSplit all = diffusion_time_split(1.0, false, dt);
+      ok = ok && same_bits(all.t_adv, 0.0) && same_bits(all.t_free, dt);
+    }
+    b.add_boolean("diffusion.legs.time_split_exact", ok && n > 0);
+  }
+
+  // Row 229 — flat spacetime, static fluid: no advection (the advected
+  // position is the start, bitwise) and the displacement is t_free n_f; the
+  // reported durations are the split's, a free leg is taken exactly when
+  // t_free > 0 and then leaves p = nu n_f; without one p is not written.
+  {
+    const LegsFluid fl = legs_fluid(flat, legs_x_mid, v_static);
+    bool ok = same_bits(fl.u4[0], 1.0) && same_bits(fl.u4[1], 0.0) &&
+              same_bits(fl.u4[2], 0.0) && same_bits(fl.u4[3], 0.0);
+    int n_free = 0, n_none = 0;
+    for (const double dt : legs_dts)
+      for (const LegsFraction &fr : fractions)
+        for (const auto &uu : legs_draws) {
+          const LegsRun run = legs_run(flat, legs_bound_full, legs_x_mid, fl,
+                                       fr.f, fr.atom, uu[0], uu[1], dt);
+          const DiffusionLegs &r = run.r;
+          const DiffusionTimeSplit s = diffusion_time_split(fr.f, fr.atom, dt);
+          const UnitVector3 n = fluid_frame_direction(uu[0], uu[1]);
+          const double nv[3] = {n.x, n.y, n.z};
+          ok = ok && r.check.within() && r.check.dir == -1 && !r.left_domain &&
+               same_bits(r.t_adv, s.t_adv) && same_bits(r.t_free, s.t_free) &&
+               same_bits(r.n_f.x, n.x) && same_bits(r.n_f.y, n.y) &&
+               same_bits(r.n_f.z, n.z) && same_bits3(r.x_adv, legs_x_mid) &&
+               r.free_leg == (s.t_free > 0.0);
+          for (int d = 0; d < 3; ++d) {
+            ok = ok && detail::near_machine_abs(run.x[d] - legs_x_mid[d],
+                                                s.t_free * nv[d]);
+            if (r.free_leg)
+              ok = ok && std::fabs(run.p[d] - legs_nu * nv[d]) <=
+                             tol_closed * legs_nu;
+          }
+          if (r.free_leg) {
+            ++n_free;
+          } else {
+            ++n_none;
+            ok = ok && same_bits3(run.p, legs_p_in) &&
+                 same_bits3(run.x, legs_x_mid);
+          }
+        }
+    b.add_boolean("diffusion.legs.flat_static", ok && n_free > 0 && n_none > 0);
+  }
+
+  // Row 230 — flat spacetime, moving fluid: the advection displacement is
+  // (u^i/u^t) t_adv (= v^i t_adv here), and the rest is the straight line of
+  // the tetrad-mapped momentum over t_free at unit coordinate speed.
+  {
+    bool ok = true;
+    int n = 0;
+    for (const auto &v : v_boosts) {
+      const LegsFluid fl = legs_fluid(flat, legs_x_mid, v);
+      for (const double dt : legs_dts)
+        for (const LegsFraction &fr : fractions)
+          for (const auto &uu : legs_draws) {
+            const LegsRun run = legs_run(flat, legs_bound_full, legs_x_mid, fl,
+                                         fr.f, fr.atom, uu[0], uu[1], dt);
+            const DiffusionLegs &r = run.r;
+            const CoordinateMomentum cm = transform_to_coordinate_frame(
+                fl.tet, fl.gm, legs_nu, fluid_frame_direction(uu[0], uu[1]));
+            const double pm[3] = {cm.px, cm.py, cm.pz};
+            ok = ok && r.check.within() && !r.left_domain &&
+                 r.free_leg == (r.t_free > 0.0);
+            double free_d[3];
+            for (int d = 0; d < 3; ++d) {
+              const double adv = r.x_adv[d] - legs_x_mid[d];
+              ok = ok &&
+                   detail::near_machine_abs(adv, fl.u4[d + 1] / fl.u4[0] *
+                                                     r.t_adv) &&
+                   detail::near_machine_abs(adv, v[d] * r.t_adv);
+              free_d[d] = run.x[d] - r.x_adv[d];
+              // Flat: p^i = p_i, and dx^i/dt = p^i/p^t.
+              ok = ok && detail::near_machine_abs(free_d[d],
+                                                  r.t_free * pm[d] / cm.pt);
+              if (r.free_leg)
+                ok = ok && detail::approx_eq(run.p[d], pm[d],
+                                             detail::rtol_machine);
+            }
+            ok = ok && detail::near_machine_abs(norm3(free_d), r.t_free);
+            if (fr.atom)
+              ok = ok && same_bits3(r.x_adv, legs_x_mid);
+            ++n;
+          }
+    }
+    b.add_boolean("diffusion.legs.flat_boosted", ok && n > 0);
+  }
+
+  // Row 231 — the atom on the curved fixture, static and moving fluid: no
+  // advection (t_adv and the advected position exact), and x and p are
+  // bitwise those of a direct geodesic_step_cellwise call over Dt_rem with
+  // the same tetrad-mapped momentum. It is keyed on the atom flag, whatever
+  // f_free comes with it; a continuous-branch f_free = 1 gives the same
+  // state. At least one case crosses a cell face.
+  {
+    bool ok = true;
+    bool crossed = false, moved = false;
+    for (const double *const v : {v_static, v_curved}) {
+      const LegsFluid fl = legs_fluid(curved, legs_x_mid, v);
+      for (const double dt : {0.2, 0.1234})
+        for (const auto &uu : legs_draws) {
+          double xr[3] = {legs_x_mid[0], legs_x_mid[1], legs_x_mid[2]};
+          const CoordinateMomentum cm = transform_to_coordinate_frame(
+              fl.tet, fl.gm, legs_nu, fluid_frame_direction(uu[0], uu[1]));
+          double pr[3] = {cm.px, cm.py, cm.pz};
+          const ExcursionCheck ref =
+              geodesic_step_cellwise(curved, legs_bound_full, xr, pr, dt);
+          ok = ok && ref.within();
+          for (int d = 0; d < 3; ++d)
+            crossed = crossed ||
+                      std::floor((xr[d] - curved.prob_lo[d]) / curved.dx[d]) !=
+                          std::floor((legs_x_mid[d] - curved.prob_lo[d]) /
+                                     curved.dx[d]);
+          moved = moved || !same_bits3(xr, legs_x_mid);
+
+          for (const LegsFraction &fr :
+               {LegsFraction{1.0, true}, LegsFraction{0.25, true},
+                LegsFraction{1.0, false}}) {
+            const LegsRun run = legs_run(curved, legs_bound_full, legs_x_mid,
+                                         fl, fr.f, fr.atom, uu[0], uu[1], dt);
+            const DiffusionLegs &r = run.r;
+            ok = ok && r.check.within() && !r.left_domain && r.free_leg &&
+                 same_bits(r.t_adv, 0.0) && same_bits(r.t_free, dt) &&
+                 same_bits3(r.x_adv, legs_x_mid) && same_bits3(run.x, xr) &&
+                 same_bits3(run.p, pr);
+          }
+        }
+    }
+    b.add_boolean("diffusion.legs.atom_pure_geodesic", ok && crossed && moved);
+  }
+
+  // Row 232 — r_d forced to 0 (f_free = 0, not the atom): the position is
+  // x + (u^i/u^t) Dt_rem to 1e-14, with u^i/u^t retyped as alpha v^i -
+  // beta^i; no free leg, so p is not written. Flat static and moving fluid,
+  // and the curved fixture with a moving fluid and with v = 0 (where the
+  // advection is the shift alone, and is not zero).
+  {
+    bool ok = true;
+    bool shift_only_moves = false;
+    struct Case {
+      const VertexMetricGather *g;
+      const double *v;
+    };
+    const Case cases[] = {{&flat, v_static},     {&flat, v_boosts[0]},
+                          {&flat, v_boosts[1]},  {&curved, v_static},
+                          {&curved, v_curved}};
+    for (const Case &c : cases) {
+      const LegsFluid fl = legs_fluid(*c.g, legs_x_mid, c.v);
+      for (const double dt : {0.2, 0.1234})
+        for (const auto &uu : legs_draws) {
+          const LegsRun run = legs_run(*c.g, legs_bound_full, legs_x_mid, fl,
+                                       0.0, false, uu[0], uu[1], dt);
+          const DiffusionLegs &r = run.r;
+          ok = ok && r.check.within() && !r.left_domain && !r.free_leg &&
+               same_bits(r.t_adv, dt) && same_bits(r.t_free, 0.0) &&
+               same_bits3(run.x, r.x_adv) && same_bits3(run.p, legs_p_in);
+          for (int d = 0; d < 3; ++d) {
+            const double want =
+                legs_x_mid[d] + (fl.alpha * c.v[d] - fl.beta[d]) * dt;
+            ok = ok && std::fabs(run.x[d] - want) <= tol_closed;
+            if (c.g == &curved && c.v == v_static)
+              shift_only_moves = shift_only_moves ||
+                                 std::fabs(run.x[d] - legs_x_mid[d]) > 1e-3;
+          }
+        }
+    }
+    b.add_boolean("diffusion.legs.pure_advection", ok && shift_only_moves);
+  }
+
+  // Row 233 — the causal cap, on flat data (where it is the plain statement
+  // |x - x_0| <= Dt_rem): static fluid, the two boosts and a fluid at 0.99 c,
+  // over the fraction, direction and remainder sweeps; the bound is judged
+  // at 1e-14 relative, and the atom reaches it.
+  {
+    bool ok = true;
+    bool reached = false;
+    int n = 0;
+    const double v_fast[3] = {0.0, 0.99, 0.0};
+    for (const double *const v :
+         {v_static, v_boosts[0], v_boosts[1], v_fast}) {
+      const LegsFluid fl = legs_fluid(flat, legs_x_mid, v);
+      for (const double dt : legs_dts)
+        for (const LegsFraction &fr : fractions)
+          for (const auto &uu : legs_draws) {
+            const LegsRun run = legs_run(flat, legs_bound_full, legs_x_mid, fl,
+                                         fr.f, fr.atom, uu[0], uu[1], dt);
+            const double disp[3] = {run.x[0] - legs_x_mid[0],
+                                    run.x[1] - legs_x_mid[1],
+                                    run.x[2] - legs_x_mid[2]};
+            const double len = norm3(disp);
+            ok = ok && run.r.check.within() && !run.r.left_domain &&
+                 len <= dt * (1.0 + detail::rtol_machine);
+            reached = reached || len >= dt * (1.0 - detail::rtol_machine);
+            ++n;
+          }
+    }
+    b.add_boolean("diffusion.legs.causal_cap", ok && reached && n > 0);
+  }
+
+  // Row 234 — a leg that leaves the allowed excursion returns that outcome.
+  // n_f = +x through (u1, u2) = (0.5, 0); the moving fluid is v = 0.8 x.
+  {
+    bool ok = true;
+    const double v_x[3] = {0.8, 0.0, 0.0};
+    const double face_inner = -0.25; // upper x face of cell 2
+    const double dt = 0.3;
+
+    // (a) The advection leg leaves the bound inside the domain: Violation,
+    // no free leg, nothing pushed, p not written.
+    {
+      const LegsFluid fl = legs_fluid(flat, legs_x_cell2, v_x);
+      const LegsRun run = legs_run(flat, legs_bound_inner, legs_x_cell2, fl,
+                                   0.25, false, 0.5, 0.0, dt);
+      const DiffusionLegs &r = run.r;
+      ok = ok && r.check.outcome == Excursion::Violation && r.check.dir == 0 &&
+           !r.free_leg && !r.left_domain && r.t_free > 0.0 &&
+           same_bits3(run.x, r.x_adv) && same_bits3(run.p, legs_p_in) &&
+           run.x[0] > face_inner &&
+           detail::near_machine_abs(run.x[0] - legs_x_cell2[0],
+                                    0.8 * r.t_adv);
+    }
+    // (b) The free leg leaves the bound inside the domain: the push's
+    // Violation, with the packet stopped at the face it crossed.
+    {
+      const LegsFluid fl = legs_fluid(flat, legs_x_cell2, v_static);
+      const LegsRun run = legs_run(flat, legs_bound_inner, legs_x_cell2, fl,
+                                   1.0, true, 0.5, 0.0, dt);
+      const DiffusionLegs &r = run.r;
+      ok = ok && r.check.outcome == Excursion::Violation && r.check.dir == 0 &&
+           r.free_leg && !r.left_domain &&
+           std::fabs(run.x[0] - face_inner) <= tol_rtilde &&
+           run.x[0] < legs_x_cell2[0] + dt;
+    }
+    // (c) The advection leg leaves the domain: Escape, no free leg.
+    {
+      const LegsFluid fl = legs_fluid(flat, legs_x_cell3, v_x);
+      const LegsRun run = legs_run(flat, legs_bound_full, legs_x_cell3, fl,
+                                   0.25, false, 0.5, 0.0, dt);
+      const DiffusionLegs &r = run.r;
+      ok = ok && r.check.outcome == Excursion::Escape && r.check.dir == 0 &&
+           !r.free_leg && r.left_domain && same_bits3(run.x, r.x_adv) &&
+           same_bits3(run.p, legs_p_in) && run.x[0] >= flat.prob_hi[0];
+    }
+    // (d) The free leg leaves the domain: the push's Escape.
+    {
+      const LegsFluid fl = legs_fluid(flat, legs_x_cell3, v_static);
+      const LegsRun run = legs_run(flat, legs_bound_full, legs_x_cell3, fl,
+                                   1.0, true, 0.5, 0.0, dt);
+      const DiffusionLegs &r = run.r;
+      ok = ok && r.check.outcome == Excursion::Escape && r.check.dir == 0 &&
+           r.free_leg && r.left_domain &&
+           std::fabs(run.x[0] - flat.prob_hi[0]) <= tol_rtilde;
+    }
+    // (e) The advected position is within the bound (a ghost cell of
+    // allowance) but outside the domain: no free leg although t_free > 0,
+    // and nothing is gathered there.
+    {
+      const LegsFluid fl = legs_fluid(flat, legs_x_cell3, v_x);
+      const LegsRun run = legs_run(flat, legs_bound_ghost, legs_x_cell3, fl,
+                                   0.5, false, 0.5, 0.0, dt);
+      const DiffusionLegs &r = run.r;
+      ok = ok && r.check.within() && r.left_domain && !r.free_leg &&
+           r.t_free > 0.0 && same_bits3(run.x, r.x_adv) &&
+           same_bits3(run.p, legs_p_in) && run.x[0] >= flat.prob_hi[0];
+    }
+    // (f) Both legs inside the bound: Within.
+    {
+      const LegsFluid fl = legs_fluid(flat, legs_x_mid, v_boosts[0]);
+      const LegsRun run = legs_run(flat, legs_bound_inner, legs_x_mid, fl,
+                                   0.5, false, 0.31, 0.11, 0.1);
+      const DiffusionLegs &r = run.r;
+      ok = ok && r.check.within() && r.check.dir == -1 && r.free_leg &&
+           !r.left_domain;
+    }
+    b.add_boolean("diffusion.legs.excursion_outcome", ok);
+  }
 }
 
 } // namespace MCNuX
