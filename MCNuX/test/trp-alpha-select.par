@@ -1,6 +1,7 @@
 # trp-alpha-select — the per-cell check of the alpha-selection rule
 # alpha = min(1, xi/(kappa_a Dt_c)) of specs/trapped-regime-treatment.md
-# [MCNX-TRP-04], in a relabeled run with both packet drivers on.
+# [MCNX-TRP-04], in a relabeled run with both packet drivers on, plus the
+# [MCNX-HYD-05] exchange-ledger closure of that run's deposits.
 #
 # Dt_c = dx = 0.25 in code units. The three species cover the rule's branches:
 #
@@ -16,6 +17,14 @@
 #     row 1  cells violating the bound   0
 #     row 2  cells with a wrong alpha    0
 #     row 3  minimum alpha               0.3386
+#
+# The run creates nu_e packets and deposits (emission, relabeled scattering
+# and absorption), so MCNuX_LedgerClosure audits every step: it hard-aborts on
+# any channel (P^t, P_x, P_y, P_z, L) that fails to close at the built-in
+# ledger_rtol = 1e-13, and its rows are golden data (lg_pass = 1 throughout).
+# The momentum channels are of order 1e-59 in code units, far below the
+# harness tolerances, so for them the in-run abort and lg_pass are the
+# effective checks; the L channel is of order one.
 #
 # ODESolvers must be active: ADMBaseX and HydroBaseX initial data are both
 # scheduled IN ODESolvers_Initial, and the check reads the fluid.
@@ -38,7 +47,7 @@ Cactus::presync_mode = "mixed-error"
 MCNuX::enable_emission = yes
 MCNuX::enable_interactions = yes
 MCNuX::test_emission = no
-MCNuX::test_ledger_closure = no
+MCNuX::test_ledger_closure = yes
 MCNuX::test_id_contract = yes
 MCNuX::test_synthetic_packets = no
 MCNuX::test_synthetic_deposit = no
@@ -97,7 +106,9 @@ IO::out_fileinfo = "axis labels"
 
 CarpetX::out_metadata = no
 
-# The golden data: the four-slot check, one file per iteration.
+# The golden data: the four-slot check and the ledger-closure rows, one file
+# each per iteration.
 CarpetX::out_tsv_vars = "
     MCNuX::mcnux_trp_alpha_diag
+    MCNuX::mcnux_ledger_diag
 "

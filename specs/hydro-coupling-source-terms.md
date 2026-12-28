@@ -190,6 +190,18 @@ states).
   near-total cancellation are judged against activity, not the net) and `ε₀` a
   documented tiny floor guarding the all-zero case.
 
+  **Interim rule (refined grids).** A run with `CarpetX::max_num_levels > 1` and any
+  of emission, interactions, a source-term deposit or the ledger-closure check active
+  aborts at `CCTK_PARAMCHECK` with an error naming the parameter; the level limit is
+  tested, not the number of levels in use, so a run that never refines is refused
+  too; free streaming of the synthetic-packet fixture stays allowed on refined grids.
+  Reason: no fine-covered-cell mask exists, so a refined region would deposit once
+  per level, and the closure sum and the ghost fold are single-level. The emission
+  half of the rule is stated in
+  [packet-representation-and-sampling](./packet-representation-and-sampling.md)
+  [MCNX-PKT-02]. This is an interim default pending an owner decision, not a
+  permanent rule of the corpus; it is withdrawn when the fine-mask treatment exists.
+
 - **[MCNX-HYD-06] Optional Tmunu contract (parameter-selected, default off).** When
   enabled, an MCNuX routine scheduled `IN TmunuBaseX_AddToTmunu` accumulates the MC
   radiation stress-energy into `eTtt`/`eTti`/`eTij`, as a contributor
@@ -274,8 +286,50 @@ states).
   ([verification-suite-design](./verification-suite-design.md)) document and populate
   `HydroBaseX::temperature` in MeV, exercising the interface as specified; the
   requirement on external partners is contractual ([MCNX-HYD-04]) and enforced by
-  documentation plus the coupled-configuration checklist, not by a runtime unit
-  probe (none is possible — see Open questions).
+  documentation plus the coupled-configuration checklist below, not by a runtime
+  unit probe (none is possible — see Open questions).
+- **Refined-grid refusal gate (exact criterion).** The non-harness script gates
+  (currently `agent_scripts/gate_paramcheck.sh`, with parameter files under
+  `agent_scripts/gates/`) include `multilevel_{interactions,closure,deposit}_abort`:
+  three deliberately-aborting parameter files, each differing in exactly one
+  parameter line from the shared valid twin `multilevel_freestream_ok` (a two-level
+  free-streaming run of the synthetic-packet fixture that completes). Each abort
+  run exits nonzero at `CCTK_PARAMCHECK` with an error naming
+  `CarpetX::max_num_levels`; the twin completes. The gate verifies the interim rule
+  of [MCNX-HYD-05] and is itself interim: it is withdrawn with that rule.
+
+### Coupled-configuration checklist
+
+A review checklist completed when a GRMHD partner is coupled to MCNuX. It is the gate
+of [MCNX-HYD-04], not a harness test. Every item restates text of this spec; the
+checklist adds no obligation.
+
+- **Declarations.** The partner's RHS routines that consume the sources declare
+  `READS:` on `MCNuX::rad_force` and `MCNuX::lepton_source`, and no partner routine
+  writes an MCNuX-owned variable ([MCNX-HYD-04] a, d).
+- **Index positions and sign.** `G^t` is stored with index up and `G_x, G_y, G_z`
+  with index down; positive = gained by the fluid. Any other component is obtained
+  by the partner's own metric operation (the source-term table of Inputs & outputs;
+  [MCNX-HYD-04] b).
+- **Normalization.** The stored values are the ledger rate of [MCNX-HYD-02] per unit
+  coordinate volume per unit coordinate time, with no √γ factor applied, in
+  geometrized code units ([conventions-and-units](./conventions-and-units.md)). The
+  partner derives, from that definition, the factor its own source convention needs
+  ([MCNX-HYD-04] b; see Open questions).
+- **Baryon-mass conversion.** For a `ρYₑ`-type variable the partner converts the
+  number source `lep_src` with its own baryon mass; this corpus pins none
+  ([MCNX-HYD-04] b).
+- **Fluid state.** `rho`, `vel*`, `Ye` and `temperature` hold the end-of-step fluid
+  state before MCNuX's transport group runs, with `temperature` in MeV
+  ([MCNX-HYD-04] c). The unit of `rho` and the velocity convention are confirmed
+  against the Open questions; they are not pinned here.
+- **MeV sanity.** No runtime probe of the temperature unit exists. As a non-binding
+  aid, a mis-united temperature shows as grossly wrong opacities and, in table mode,
+  as temperature clamp counts ([MCNX-GPU-11] of
+  [particle-container-and-gpu](./particle-container-and-gpu.md)) on states known to
+  be in range.
+- **Timing.** The sources read at step n were tallied in step n−1 ([MCNX-HYD-03],
+  one-step lag); they are zero before the first transport step.
 
 ### Mechanical (validator)
 
@@ -323,8 +377,7 @@ resolve; and that its `[MCNX-HYD-NN]` ids are declared here and covered by the
   [conventions-and-units](./conventions-and-units.md)). No runtime probe can verify a
   partner's unit choice (a number carries no unit tag); the requirement is
   contractual, and a mis-united partner manifests as grossly wrong opacities — the
-  coupled-configuration checklist in
-  [verification-suite-design](./verification-suite-design.md) carries the sanity
+  coupled-configuration checklist under Verification of this spec carries the sanity
   check.
 - **Assumption: one-step-lag splitting error accepted.** The n−1 → n source lag is
   first-order operator splitting, accepted by design per the cadence contract of
@@ -337,3 +390,14 @@ resolve; and that its `[MCNX-HYD-NN]` ids are declared here and covered by the
   bookkeeping. The baseline treats [MCNX-HYD-06] as an either/or diagnostic-grade
   capability (validity conditions and any simultaneous-use protocol to be specified
   here before production use with an evolving spacetime).
+- **Open question: unit of `HydroBaseX::rho` at the interface.** The microphysics
+  takes the rest-mass density ρ in g/cm³
+  ([conventions-and-units](./conventions-and-units.md)), while [MCNX-HYD-04] pins
+  only the temperature unit; whether g/cm³ is an interface requirement on the
+  partner's `rho` is not stated by this corpus. Owner decision pending.
+- **Open question: velocity convention.** The corpus does not pin how the partner's
+  `vel` maps to the fluid four-velocity `u^μ` MCNuX uses. Owner decision pending.
+- **Open question: partner-side densitization factor.** Extends the undensitized,
+  coordinate-volume normalization assumption above: the corpus defines the stored
+  rate (the ledger equations of [MCNX-HYD-02]) but not the factor a given partner
+  source convention needs to apply to it. Owner decision pending.

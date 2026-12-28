@@ -36,6 +36,7 @@
 // is also what CarpetX's TSV writer and GridDesc use for vertex-centered
 // groups: CarpetX/CarpetX/src/io_tsv.cxx, schedule.cxx).
 
+#include "mcnux_excursion.hxx" // ExcursionBound, classify_position
 #include "mcnux_tetrad.hxx" // SpatialMetric, spatial_metric_inverse, p_t_closure_with
 #include "mcnux_units.hxx"  // detail::approx_eq, detail::rtol_machine
 
@@ -373,6 +374,37 @@ struct AnchoredVertexGather {
   }
 };
 
+// Bound-checking adapter for the UNPINNED gather (the excursion-bound clause
+// of [MCNX-GPU-05], mcnux_excursion.hxx): an RK4 step on the plain
+// VertexMetricGather re-floors the anchor at every stage position, so a stage
+// can index one cell past the cells of the step's start and end points. Each
+// stage position is classified against the starting box's bound BEFORE it is
+// read. A position within the bound is read exactly as the plain gather reads
+// it (same expression, so a conforming step is bitwise unchanged). One beyond
+// it is NOT read: the first failure is stored in *status and the snapshot of
+// the already-checked position x_checked is returned in its place, purely so
+// that the step can run to its end without touching unallocated memory — the
+// caller must discard the step's result when *status is not Within.
+struct CheckedVertexGather {
+  const VertexMetricGather *g;
+  ExcursionBound bound;
+  double x_checked[3];
+  ExcursionCheck *status;
+
+  AMREX_GPU_HOST_DEVICE MetricSnapshot operator()(double x, double y,
+                                                  double z) const noexcept {
+    const double pos[3] = {x, y, z};
+    const ExcursionCheck c =
+        classify_position(bound, pos, g->prob_lo, g->prob_hi, g->dx);
+    if (!c.within()) {
+      if (status->within())
+        *status = c;
+      return (*g)(x_checked[0], x_checked[1], x_checked[2]);
+    }
+    return (*g)(x, y, z);
+  }
+};
+
 namespace detail {
 
 // Minimum time along the FROZEN coordinate velocity dxdt to leave the box
@@ -456,9 +488,21 @@ constexpr double dt_to_face_exit(const double x[3], const double dxdt[3],
 // safety cap bounds the sub-step count; on hitting it the whole remainder
 // is taken in one anchored step — residual time is NEVER dropped (dropped
 // time would silently corrupt the convergence observable).
-AMREX_GPU_HOST_DEVICE inline void
-geodesic_step_cellwise(const VertexMetricGather &gather, double x[3],
-                       double p[3], double dt) noexcept {
+//
+// Excursion bound ([MCNX-GPU-05], mcnux_excursion.hxx): every sub-step's
+// anchor — the floored one the frozen RHS is gathered on, and the one the
+// entry adjustment may lower — is classified against the starting box's
+// bound BEFORE the gather that uses it; all later gathers of the sub-step
+// (RK4 stages, the Heun and Newton trials) are pinned to that checked anchor
+// and index nothing else. On an anchor beyond the bound the push stops there,
+// with x and p as they stood at that sub-step's start, and returns the
+// outcome (Escape or Violation) for the caller to act on; no array is
+// indexed for it. The return value is Within otherwise — the caller still
+// owes the check of the final position, which no later sub-step anchors.
+AMREX_GPU_HOST_DEVICE inline ExcursionCheck
+geodesic_step_cellwise(const VertexMetricGather &gather,
+                       const ExcursionBound &bound, double x[3], double p[3],
+                       double dt) noexcept {
   using std::floor;
   constexpr int max_substeps = 64;
   constexpr double exit_inflate =
@@ -466,6 +510,13 @@ geodesic_step_cellwise(const VertexMetricGather &gather, double x[3],
 
   double dt_rem = dt;
   for (int sub = 0; sub < max_substeps; ++sub) {
+    // Compared as doubles before the int cast below (NaN and huge values
+    // fail here).
+    const ExcursionCheck at_start =
+        classify_position(bound, x, gather.prob_lo, gather.prob_hi, gather.dx);
+    if (!at_start.within())
+      return at_start;
+
     AnchoredVertexGather ag{gather, {0, 0, 0}};
     double face_lo[3], face_hi[3];
     for (int d = 0; d < 3; ++d) {
@@ -487,11 +538,16 @@ geodesic_step_cellwise(const VertexMetricGather &gather, double x[3],
       }
       face_hi[d] = face_lo[d] + gather.dx[d];
     }
+    // The adjusted anchor is the one every gather below is pinned to.
+    const ExcursionCheck adjusted = classify_cell(
+        bound, ag.i0, gather.prob_lo, gather.prob_hi, gather.dx);
+    if (!adjusted.within())
+      return adjusted;
 
     const double dt0 = detail::dt_to_face_exit(x, rhs.dxdt, face_lo, face_hi);
     if (dt0 * exit_inflate >= dt_rem || sub == max_substeps - 1) {
       geodesic_step(ag, x, p, dt_rem);
-      return;
+      return ExcursionCheck{};
     }
 
     // (a) Heun refinement of the crossing time (see the header comment):
@@ -547,7 +603,7 @@ geodesic_step_cellwise(const VertexMetricGather &gather, double x[3],
     }
     if (dt_est * exit_inflate >= dt_rem) {
       geodesic_step(ag, x, p, dt_rem);
-      return;
+      return ExcursionCheck{};
     }
 
     // (b) Newton polish on the actual integrated trajectory: trial
@@ -577,11 +633,13 @@ geodesic_step_cellwise(const VertexMetricGather &gather, double x[3],
     const double dt_exit = dt_est * exit_inflate;
     if (dt_exit >= dt_rem) {
       geodesic_step(ag, x, p, dt_rem);
-      return;
+      return ExcursionCheck{};
     }
     geodesic_step(ag, x, p, dt_exit);
     dt_rem -= dt_exit;
   }
+  // Not reached: the last sub-step always takes the whole remainder.
+  return ExcursionCheck{};
 }
 
 static_assert(std::is_trivially_copyable_v<VertexMetricGather> &&

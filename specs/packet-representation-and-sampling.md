@@ -104,6 +104,18 @@ Output: the set of newly created packets with the state above.
   ([opacity-eos-evaluation](./opacity-eos-evaluation.md)) and never again downstream
   (`N` already counts all lumped states).
 
+  **Interim rule (refined grids).** **A run with `CarpetX::max_num_levels > 1` and any of
+  emission, interactions, a source-term deposit or the ledger-closure check active aborts
+  at `CCTK_PARAMCHECK` with an error naming the parameter; the level limit is tested, not
+  the number of levels in use, so a run that never refines is refused too; free streaming
+  of the synthetic-packet fixture stays allowed on refined grids.** Reason: no
+  fine-covered-cell mask exists, so the count law above would be applied once per level
+  in a refined region and the region would emit more than once; the deposit and closure
+  half of the reason is stated in [MCNX-HYD-05] of
+  [hydro-coupling-source-terms](./hydro-coupling-source-terms.md). This is an interim
+  default pending an owner decision, not a permanent rule of the corpus; it is withdrawn
+  when the fine-mask treatment exists.
+
 - **[MCNX-PKT-03] Per-packet initialization (restated; provenance arXiv:1708.08452 Eq. 18 prose; bin-center choice
   arXiv:1706.06187).** The N nodes `E_0 < … < E_{N−1}` (MeV) of the emission energy grid are the bin **edges**: bin
   `b = [E_b, E_{b+1}]`, `b = 0 … N−2`, N−1 bins (see Open questions). Every packet created in bin `b` is initialized with:
@@ -163,11 +175,14 @@ Output: the set of newly created packets with the state above.
 
 - **[MCNX-PKT-06] Emission statistics.** At the pinned packet count and seeds of
   [rng-and-statistical-acceptance](./rng-and-statistical-acceptance.md), over a pinned
-  emission-only benchmark: the realized packet count per (cell, s, b) has mean `N_p`
-  (within 4σ of the binomial/floor construction); the total emitted fluid-frame energy
-  per (cell, step, s) is within 4σ of `g_s √−g ΔV Δt Σ_b η_b(s)`; and the
-  fluid-frame angular distribution is isotropic (first moments of `cosθ` and `φ`
-  within 4σ of their nulls).
+  emission-only benchmark, the following hold per species `s`, aggregated over all cells
+  and energy bins of the pinned step: the realized packet count is within 4σ of the sum
+  of `N_p` over those cells and bins (σ from the binomial/floor construction); the total
+  emitted fluid-frame energy is within 4σ of the sum over cells of
+  `g_s √−g ΔV Δt Σ_b η_b(s)`, which in the baseline (every packet carries `E_p`) is the
+  count statistic scaled by `E_p` and adds no independent evidence; and the fluid-frame
+  angular distribution is isotropic (first moments of `cosθ` and `φ` within 4σ of their
+  nulls).
 
 ### Conventions restated (the subset this leaf uses)
 
@@ -195,14 +210,22 @@ Output: the set of newly created packets with the state above.
   reproducibility contract of
   [rng-and-statistical-acceptance](./rng-and-statistical-acceptance.md) applied to
   creation.
-- **Emission statistics (4σ at pinned count and seed).** The checks of [MCNX-PKT-06]
-  on the emission benchmark of
+- **Emission statistics (4σ at pinned count and seed).** The checks of [MCNX-PKT-06],
+  per species, aggregated over cells and bins, on the emission benchmark of
   [verification-suite-design](./verification-suite-design.md), including the analytic
   opacity mode's νx channel verifying the g = 4 factor (νx emitted energy = 4× the
   single-species analytic law, within 4σ).
 - **Draw-map audit (exact tier).** A trace of `(q, e, k)` tuples consumed during a
   pinned small emission step matches the map of [MCNX-PKT-05] exactly (no reordering,
   no extra draws).
+- **Refined-grid refusal gate (exact criterion).** The interim rule of [MCNX-PKT-02] is
+  checked by a pair of emitting parameter files, `multilevel_emission_{abort,ok}`, that
+  differ in exactly one parameter line, the value of `CarpetX::max_num_levels`. The
+  two-level twin exits nonzero at `CCTK_PARAMCHECK` with the MCNuX error naming
+  `CarpetX::max_num_levels`; the single-level twin completes. The pair belongs to the
+  non-harness script gates (currently `agent_scripts/gate_paramcheck.sh`, with parameter
+  files under `agent_scripts/gates/`), because the harness scores any nonzero exit as
+  failure. The gate is interim like the rule and is withdrawn with it.
 
 ### Mechanical (validator)
 
@@ -254,3 +277,10 @@ literal `g = 4`, and the phrase `exactly once, at packet creation`; and that its
   pinned at baseline (per the source paper). Weight windowing, splitting/rouletting,
   or per-region `E_p` would modify [MCNX-PKT-02]'s realized counts and must be
   specified here before adoption.
+- **Assumption: per-species aggregation of the emission statistics (default; owner
+  decision pending).** The statistics of [MCNX-PKT-06] are taken per species, aggregated
+  over all cells and energy bins of the pinned step; this aggregate is ratified as the
+  default. An error resolved by energy bin or by cell that cancels in the species sum
+  goes undetected by these checks, and the energy statistic adds no evidence beyond the
+  count statistic while every packet carries `E_p`. The alternative is one row per
+  (cell, s, b); adopting it would be a spec change, not an implementation choice.

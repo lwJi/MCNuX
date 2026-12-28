@@ -48,6 +48,18 @@
 #     lg_pass = 1 on every row of every iteration, with all three event
 #     channels contributing to the audited totals over the run. (The AT
 #     initial leg's all-zero row is the documented eps0-floor branch.)
+#   * MCNuX::mcnux_event_log — the per-packet event log ([MCNX-VER-06]):
+#     one row per sampling episode of the iteration's transport step, from
+#     the episode driver and the creation-step remainder pass alike, sorted
+#     by (packet key q, event counter e); unused rows are zero. Each row
+#     holds how the episode ended, the uniforms it consumed (-1 where not
+#     drawn), the packet's weight and species, and its state after the
+#     episode. MCNuX_EventLog audits every row before it is written and
+#     aborts the run on any failure: the uniforms equal u(S, q, e, k) of the
+#     [MCNX-INT-06] map bitwise, two draws per eventless or absorbing episode
+#     and four per scattering one, e advancing by exactly 1 per episode from
+#     e = 1, each scattering preserving nu and the null condition to 1e-14,
+#     and no packet's weight or species ever changing.
 # Fixed-seed re-runs reproduce every TSV bitwise ([MCNX-RNG-06]).
 #
 # Tuning at this seed (tuned, then captured): eta_scale[0] with
@@ -88,6 +100,7 @@ MCNuX::enable_interactions = yes
 MCNuX::test_emission = yes
 MCNuX::test_ledger_closure = yes
 MCNuX::test_id_contract = yes
+MCNuX::test_event_log = yes
 MCNuX::test_synthetic_packets = no
 MCNuX::test_synthetic_deposit = no
 MCNuX::test_fluid_gather = no
@@ -147,9 +160,11 @@ IO::out_fileinfo = "axis labels"
 
 CarpetX::out_metadata = no
 
-# The golden data: the per-packet diagnostic table and the five-channel
-# ledger-closure verdict table, one file per iteration.
+# The golden data: the per-packet diagnostic table, the five-channel
+# ledger-closure verdict table and the per-packet event log, one file per
+# iteration.
 CarpetX::out_tsv_vars = "
     MCNuX::mcnux_packet_diag
     MCNuX::mcnux_ledger_diag
+    MCNuX::mcnux_event_log
 "

@@ -58,7 +58,7 @@ CCTK_INT mcnux_transport_diag TYPE=SCALAR
 # Not checkpointed: the battery is recomputed from nothing but code, so it is
 # not part of any evolved state.
 
-CCTK_REAL mcnux_selftest TYPE=ARRAY DIM=1 SIZE=198 DISTRIB=CONSTANT TAGS='checkpoint="no"'
+CCTK_REAL mcnux_selftest TYPE=ARRAY DIM=1 SIZE=199 DISTRIB=CONSTANT TAGS='checkpoint="no"'
 {
   selftest_error
   selftest_pass
@@ -103,6 +103,28 @@ CCTK_REAL mcnux_emission_diag TYPE=ARRAY DIM=1 SIZE=8 DISTRIB=CONSTANT TAGS='che
 {
   em_id em_w em_species em_ec
 } "MCNuX per-packet emission identity diagnostics (AMReX id, weight, species index, event counter per created packet)"
+
+# Per-packet event log
+# (specs/verification-suite-design.md [MCNX-VER-06], `interactions-fixedseed`:
+# "per-packet event log written as TSV"; specs/neutrino-matter-interactions.md
+# [MCNX-INT-06] draw-map audit, [MCNX-INT-04] elasticity;
+# specs/rng-and-statistical-acceptance.md [MCNX-RNG-06]). One row per sampling
+# episode of the CURRENT transport step, from both the episode driver and the
+# creation-step remainder pass, sorted by (evl_q, evl_e); unused rows are
+# zero (evl_kind = 0 never names an episode). Columns, in the order of
+# mcnux_eventlog.hxx: packet RNG key q, event counter e, how the episode ended
+# (1 scatter, 2 absorb, 3 cell exit, 4 step end, 5 escape), draws consumed,
+# the uniforms held for k = 0..3 (-1 where not drawn), species, weight,
+# incoming fluid-frame energy in MeV, episode segment length, post-episode
+# position, post-episode direction p_i/p^t, and on scattering rows the
+# relative elasticity and null-closure residuals. SIZE is the per-step row
+# budget: a step with more episodes is a hard CCTK_VERROR, never a silent
+# truncation. Storage is parameter-gated (schedule.ccl); not checkpointed.
+
+CCTK_REAL mcnux_event_log TYPE=ARRAY DIM=1 SIZE=128 DISTRIB=CONSTANT TAGS='checkpoint="no"'
+{
+  evl_q evl_e evl_kind evl_ndraw evl_u0 evl_u1 evl_u2 evl_u3 evl_species evl_w evl_nu evl_dt evl_x evl_y evl_z evl_dx evl_dy evl_dz evl_res_nu evl_res_null
+} "MCNuX per-packet event log (one row per sampling episode of the current transport step)"
 
 # Per-packet creation-state diagnostic table
 # (specs/packet-representation-and-sampling.md [MCNX-PKT-03]: a packet

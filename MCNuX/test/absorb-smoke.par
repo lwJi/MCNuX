@@ -28,6 +28,13 @@
 #     ([MCNX-HYD-02] normalization; the deposits survive to end-of-step
 #     output because MCNuX_ZeroSourceTerms runs first in the transport step
 #     and the driver runs before MCNuX_AddToSourceTerms).
+#   * MCNuX::mcnux_ledger_diag — the [MCNX-HYD-05] exchange-ledger closure
+#     (specs/hydro-coupling-source-terms.md): one row per channel (P^t,
+#     P_x, P_y, P_z, L) comparing the grid total of the deposited source
+#     terms against the net of the absorption events. MCNuX_LedgerClosure
+#     hard-aborts the run on any channel that fails to close at the
+#     built-in ledger_rtol = 1e-13, so every golden row carries
+#     lg_pass = 1.
 #
 # The [MCNX-GPU-04] runtime id-contract check (MCNuX::test_id_contract)
 # runs after the driver every step and hard-aborts on any violation: live
@@ -59,15 +66,16 @@ ActiveThorns = "
 Cactus::presync_mode = "mixed-error"
 
 # The subject of this benchmark: the episode driver's absorption/removal
-# branch over the synthetic packet fixture, plus the id-contract guard. All
-# other verification scaffolding is off.
+# branch over the synthetic packet fixture, plus the id-contract guard and
+# the [MCNX-HYD-05] ledger-closure diagnostic over the absorption deposits.
+# All other verification scaffolding is off.
 MCNuX::enable_interactions = yes
 MCNuX::test_synthetic_packets = yes
 MCNuX::test_id_contract = yes
+MCNuX::test_ledger_closure = yes
 MCNuX::enable_emission = no
 MCNuX::test_emission = no
 MCNuX::test_synthetic_deposit = no
-MCNuX::test_ledger_closure = no
 MCNuX::test_fluid_gather = no
 MCNuX::run_selftests = no
 
@@ -114,10 +122,11 @@ IO::out_fileinfo = "axis labels"
 CarpetX::out_metadata = no
 
 # The golden data: the per-packet diagnostic table (discrete removal) and
-# the deposited source terms (absorbed energy/momentum/lepton number), one
-# file set per iteration.
+# the deposited source terms (absorbed energy/momentum/lepton number) and
+# the ledger-closure rows, one file set per iteration.
 CarpetX::out_tsv_vars = "
     MCNuX::mcnux_packet_diag
     MCNuX::rad_force
     MCNuX::lepton_source
+    MCNuX::mcnux_ledger_diag
 "

@@ -243,13 +243,17 @@ species; NES/Pair `(nEp, nE, nMom, nT, nEta) = (40, 40, 4, 81, 120)`; Brem
   extrapolate linearly from the edge cell, silently. MCNuX therefore enforces ranges
   before every evaluation, with this binding policy:
 
-  - **Transparency floor:** if `ρ < ρ_min(table)` (the table's lowest tabulated
-    density), the cell is treated as transparent for the table source:
+  - **Transparency floor:** if `ρ < ρ_min`, where `ρ_min` is the highest of the lowest tabulated
+    densities of the co-resident baseline tables (EmAb, Iso, EOS), equivalently the lower end of
+    their common density range, the cell is treated as transparent for the table source:
     `κ_a = κ_s = η = 0` for all species and energies. No table evaluation occurs.
   - **Clamping elsewhere:** for `ρ ≥ ρ_min`, the query coordinates (ρ, T, Yₑ, E, η_e as
-    applicable) are clamped into the tabulated axis ranges (component-wise, in the same log/linear space the
-    axis is stored in) before evaluation. The clamped energy also enters the `E²` and `E³` prefactors of
-    [MCNX-OPA-04], not only the table lookup. No evaluated coordinate ever lies outside its table axis range;
+    applicable) are clamped into the common range of each axis (component-wise, in the same log/linear space the
+    axis is stored in) before evaluation. The common range of an axis is the intersection (highest low, lowest
+    high) over the co-resident tables that take that coordinate: E over EmAb and Iso; ρ, T, Yₑ over EmAb, Iso and
+    EOS; η_e only for the families that take it (none on the baseline path). The clamped energy also enters the
+    `E²` and `E³` prefactors of [MCNX-OPA-04], not only the table lookup. No evaluated coordinate ever lies
+    outside the common range, hence none lies outside any table's own axis range;
     no NaN from a WeakLibInterp kernel may propagate into transport.
   - **Diagnostics:** the implementation maintains per-axis clamp counters (a
     diagnostic, not a physics output) so silent saturation is observable.
@@ -257,7 +261,8 @@ species; NES/Pair `(nEp, nE, nMom, nT, nEta) = (40, 40, 4, 81, 120)`; Brem
 - **[MCNX-OPA-07] EOS-inversion error protocol.** Any use of the inversion family must
   consume the full `EosInversionResult{T, Error}`: `Error ≠ 0` implies the returned
   `T = 0` is not a temperature and must not be used; in test configurations an
-  inversion error on the baseline path is a hard failure. (The baseline transport path
+  inversion error in any consumer is a hard failure; the baseline has no inversion consumer,
+  so this clause binds no code path today and binds the first consumer. (The baseline transport path
   does not require inversion — temperature arrives in MeV from the GRMHD partner per
   [hydro-coupling-source-terms](./hydro-coupling-source-terms.md) — but the contract is
   pinned so any future consumer inherits it.)
@@ -303,11 +308,12 @@ species; NES/Pair `(nEp, nE, nMom, nT, nEta) = (40, 40, 4, 81, 120)`; Brem
   packet spectrum to `f_eq` within the 4σ bar of
   [rng-and-statistical-acceptance](./rng-and-statistical-acceptance.md).
 - **Range-policy unit checks (exact).** Queries with `ρ < ρ_min` return exactly zero
-  coefficients and touch no table; queries just outside any other axis bound return
+  coefficients and touch no table; queries just outside any other bound of the common range return
   exactly the value at the clamped coordinate; no NaN is produced for any input in the
   policy's domain; clamp counters increment as specified.
 - **Inversion protocol (exact).** For pinned failing inputs, `Error ≠ 0` and `T = 0`
-  are surfaced, and the baseline test-mode behavior (hard failure) triggers.
+  are surfaced and the usability predicate (a result is usable only if `Error = 0`) rejects
+  the result; the hard-failure behavior is verified together with the first inversion consumer.
 
 ### Mechanical (validator)
 
@@ -371,7 +377,7 @@ matrix.
   table's chemical-potential datasets in the table's own rest-mass convention
   (thornado-precedent combination). Any rest-mass-offset inconsistency between the
   datasets would surface in the same equilibration benchmark.
-- **Assumption: transparency floor.** Treating `ρ < ρ_min(table)` as vacuum
+- **Assumption: transparency floor.** Treating `ρ < ρ_min` ([MCNX-OPA-06]) as vacuum
   (coefficients exactly zero) mirrors the production consumer's density guard and
   avoids edge-cell extrapolation into near-vacuum, where log-space extrapolation is
   least trustworthy. Benchmarks that need opacity in low-density regions use the
@@ -393,3 +399,8 @@ matrix.
   values) and `Width` (N values) under `/EnergyGrid` (`WeakLibInterp/specs/table-format-and-io.md`); among the
   committed snapshots only the Iso file does. They describe N cells, one per node, which is a different binning;
   MCNuX deliberately uses them nowhere. The NES/Pair/Brem indices `iEp, iE` address nodes, not these bins.
+- **Assumption: inversion hard failure has no consumer yet (default; owner decision pending).** The baseline has no
+  inversion consumer, so the test-mode hard failure of [MCNX-OPA-07] binds no code path today. The interim reading is
+  that surfacing `Error ≠ 0` with `T = 0` and rejecting such a result through the usability predicate are required
+  now, while the hard failure binds the first inversion consumer and is verified together with it. The alternative is
+  to require a hard-failing consumer in the baseline.

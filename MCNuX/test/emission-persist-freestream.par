@@ -1,0 +1,136 @@
+# emission-persist-freestream — packets persist and keep moving across steps
+# in an emission-only run (enable_emission without enable_interactions;
+# specs/geodesic-propagation.md [MCNX-GEO-01], escapes per
+# specs/particle-container-and-gpu.md [MCNX-GPU-05]). A packet created in step
+# m is advanced over its creation-step remainder by MCNuX_Emission
+# ([MCNX-PKT-03]) and, in every later step, by the full dt by
+# MCNuX_GeodesicPush, which runs before that step's emission and so never
+# touches the packets created in it. The single-step sibling is
+# creation-remainder-freestream.par.
+#
+# Setup: flat Minkowski, TestMCNuX "uniform sphere" hydro with the hot sphere
+# (T0 = 5 MeV) placed so that only the cell [0.5, 0.75)^3 is hot (R_s = 0.1
+# around its center; ambient T_amb = 1 MeV, whose emissivity is suppressed by
+# ~3e3). That cell is one cell away from three outer faces: a packet needs
+# more than a step to reach them, so outward packets leave in a later step's
+# push and inward ones stay for the whole run. nu_e only.
+# kappa_a0[0] = 1e-30 cm^-1 puts the mean free path ~1e25 steps away;
+# eta_scale[0] carries the emission tuning.
+#
+# Tuning at this seed (tuned, then captured): eta_scale[0] = 1.0e-21 creates
+# 8 packets over the 5 steps (ids 1..8, the full SIZE=8 budget of the
+# per-packet tables, which counts ids issued over the run, not live packets):
+#   id 1, 2: created in step 1; escape in the push of step 4 resp. 5;
+#   id 3, 4: created in step 2; both escape in the push of step 5;
+#   id 5:    created in step 4; live at the end;
+#   id 6:    created in step 4 in an ambient cell next to the upper z face;
+#            escapes within its creation-step remainder;
+#   id 7, 8: created in step 5; live at the end.
+# Steps 2, 4 and 5 hold pre-existing and newly created packets together;
+# step 3 creates nothing and only pushes.
+#
+# Checks made at golden capture (v^i = p_i/|p| on flat space, c = 1,
+# dt = 0.125; packet created in step m, iteration n >= m):
+#   * while live: pk_x^i = cr_x^i + (cr_dt_rem + (n - m) dt) cr_p_i/|cr_p| per
+#     axis (largest deviation 1.1e-16) and pk_p_i = cr_p_i bitwise: straight
+#     lines at |dx/dt| = 1, momentum constant;
+#   * at n = m the displacement is the remainder only, never remainder + dt:
+#     no packet moves twice in its creation step;
+#   * the first iteration at which that predicted endpoint lies outside
+#     [-1, 1)^3 is exactly the one at which the packet's mcnux_packet_diag /
+#     mcnux_emission_diag rows become all-zero and mcnux_escape_diag steps up
+#     (cumulative count 0, 0, 0, 2, 5 after steps 1..5; Sum N and Sum N p^t
+#     follow from em_w and |cr_p|); nobody else is tallied, and
+#     created = live + escaped at every iteration;
+#   * mcnux_creation_diag rows persist unchanged after escape;
+#   * mcnux_ledger_diag: lg_pass = 1 on every channel at every iteration. The
+#     push and the escapes deposit nothing: the ledger holds the emission
+#     events only.
+#
+# ODESolvers must be active: ADMBaseX and HydroBaseX initial data are both
+# scheduled IN ODESolvers_Initial, and the push and the emission loop read the
+# metric and the fluid.
+
+ActiveThorns = "
+    CarpetX
+    IOUtil
+    ODESolvers
+    ADMBaseX
+    HydroBaseX
+    MCNuX
+    TestMCNuX
+"
+
+# Mandatory for any MCNuX run: CarpetX's own CCTK_PARAMCHECK routine rejects
+# every other presync mode.
+Cactus::presync_mode = "mixed-error"
+
+# Emission-only: with interactions off, MCNuX_GeodesicPush is what moves the
+# packets of earlier steps.
+MCNuX::enable_interactions = no
+
+MCNuX::enable_emission = yes
+MCNuX::test_emission = yes
+MCNuX::test_ledger_closure = yes
+MCNuX::test_escape_tallies = yes
+MCNuX::test_synthetic_packets = no
+MCNuX::test_synthetic_deposit = no
+MCNuX::run_selftests = no
+
+# The pinned primary seed (the rng_seed default, restated) and the default
+# target packet energy, restated for determinism-audit clarity.
+MCNuX::rng_seed = 1296518744
+MCNuX::E_p = 10.0
+
+# Analytic coefficient source, nu_e only (see the header).
+MCNuX::opacity_source = "analytic"
+MCNuX::kappa_a0[0] = 1.0e-30
+MCNuX::kappa_s0[0] = 0.0
+MCNuX::eta_scale[0] = 1.0e-21
+MCNuX::eta_scale[1] = 0.0
+MCNuX::eta_scale[2] = 0.0
+
+# Flat background: the ADMBaseX defaults, restated.
+ADMBaseX::initial_data = "Cartesian Minkowski"
+ADMBaseX::initial_lapse = "one"
+ADMBaseX::initial_shift = "zero"
+
+# The hot cell [0.5, 0.75)^3 inside a cold ambient (see the header).
+HydroBaseX::initial_hydro = "uniform sphere"
+TestMCNuX::rho0 = 1.0e12
+TestMCNuX::T0 = 5.0
+TestMCNuX::Ye0 = 0.25
+TestMCNuX::rho_amb = 1.0e6
+TestMCNuX::T_amb = 1.0
+TestMCNuX::Ye_amb = 0.45
+TestMCNuX::sphere_x0 = 0.625
+TestMCNuX::sphere_y0 = 0.625
+TestMCNuX::sphere_z0 = 0.625
+TestMCNuX::sphere_radius = 0.1
+
+# 8^3 cells over the CarpetX default domain [-1, 1]^3 (dx = 0.25; default
+# dtfac gives dt = 0.125).
+CarpetX::ncells_x = 8
+CarpetX::ncells_y = 8
+CarpetX::ncells_z = 8
+
+# Five transport steps: long enough for push escapes within the 8-id budget.
+Cactus::cctk_itlast = 5
+
+IO::out_dir = $parfile
+IO::out_every = 1
+IO::parfile_write = no
+
+# Keep the column-label header but drop IOUtil's creation date, hostname, and
+# absolute parameter-file path (see unit-selftest.par).
+IO::out_fileinfo = "axis labels"
+
+CarpetX::out_metadata = no
+
+CarpetX::out_tsv_vars = "
+    MCNuX::mcnux_packet_diag
+    MCNuX::mcnux_emission_diag
+    MCNuX::mcnux_creation_diag
+    MCNuX::mcnux_ledger_diag
+    MCNuX::mcnux_escape_diag
+"

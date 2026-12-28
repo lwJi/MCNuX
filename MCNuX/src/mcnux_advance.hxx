@@ -10,6 +10,16 @@
 //     punctuated by cell crossings, elastic scattering, and absorption).
 // Both end with the escape check of [MCNX-GPU-05] and the state write-back.
 //
+// Both also enforce the excursion-bound clause of [MCNX-GPU-05]
+// (mcnux_excursion.hxx): every position or cell at which they gather the
+// metric, read the fluid state or deposit, and the end-of-step position, is
+// classified against the bound of the packet's starting box BEFORE the
+// access. Beyond the bound and outside the domain the packet takes the escape
+// path; beyond it inside the domain the packet is counted into exc_ptr, moves
+// and deposits no further, and the caller's ExcursionGuard::fold
+// (mcnux_gather.hxx) aborts the run. xbound and exc_ptr are mandatory at
+// every construction site: the kernels dereference exc_ptr unconditionally.
+//
 // Callers: MCNuX_GeodesicPush (mcnux_geodesic.cxx) and MCNuX_EpisodeDriver
 // (mcnux_interactions.cxx) advance pre-existing packets by the full transport
 // step; the remainder pass of MCNuX_Emission (mcnux_emission.cxx) advances
@@ -28,6 +38,8 @@
 #include "mcnux_deposit.hxx"
 #include "mcnux_emission.hxx" // packet_rng_key
 #include "mcnux_escape.hxx"
+#include "mcnux_eventlog.hxx"
+#include "mcnux_excursion.hxx"
 #include "mcnux_fluid.hxx"
 #include "mcnux_geodesic.hxx"
 #include "mcnux_interactions.hxx"
@@ -50,10 +62,16 @@
 
 namespace MCNuX {
 
-// Defensive per-packet episode cap. Unreachable safety net: exact landings on
-// a cell face are routine, but the entry adjustment of the episode loop gives
-// them a strictly positive exit time, so dt_rem decreases in every episode.
-// The cap turns any stall into a plain break instead of a device-side hang.
+// Per-packet episode cap: the bound of the device-side episode loop, so that
+// no kernel can run without end. It is REACHABLE: every scattering event ends
+// one episode ([MCNX-INT-02]), so a packet needs about kappa_s[code] * dt
+// episodes per step, and a large enough scattering opacity exceeds any fixed
+// cap (a stall of the cell-exit tracking would too, though the entry
+// adjustment of the episode loop gives exact face landings a strictly positive
+// exit time). [MCNX-INT-02] knows no "cap" ending — an episode ends by event,
+// cell exit or step end — so a packet that reaches the cap with time left in
+// its step is a FATAL error, never a silently shortened path: the kernel
+// counts it (audit slot 15) and fold_episode_audit aborts the run.
 inline constexpr int max_episodes_per_step = 10000;
 
 // Slots of the episode-audit device buffer: 0..4 net dPt, dPx, dPy, dPz, dL;
@@ -61,15 +79,17 @@ inline constexpr int max_episodes_per_step = 10000;
 // events; 11 episodes; 12 max episodes of any one packet; 13 absorption
 // events; 14 table evaluations with a non-finite coefficient (must stay zero:
 // a NaN opacity never wins the event competition, so it would silently make
-// the medium transparent).
-inline constexpr int episode_audit_num_slots = 15;
+// the medium transparent); 15 packets that reached max_episodes_per_step
+// with time left in the step (must stay zero: the rest of their motion was
+// not transported).
+inline constexpr int episode_audit_num_slots = 16;
 
 // Host-side fold of one pass's episode-audit buffer (defined in
 // mcnux_interactions.cxx, the accumulators' owner): ACCUMULATES into
 // interaction_step_audit() — which only MCNuX_EpisodeDriver resets — and into
 // the run-cumulative absorption count, and prints the pass's event-count log
-// line under the caller's label. Aborts if slot 14 is nonzero. Call after the
-// kernels are synchronized.
+// line under the caller's label. Aborts if slot 14 or slot 15 is nonzero.
+// Call after the kernels are synchronized.
 void fold_episode_audit(const amrex::Gpu::DeviceVector<double> &audit_dev,
                         const char *who);
 
@@ -110,6 +130,10 @@ tally_and_remove_escape(const PacketTileData &ptd, const long ip,
 struct FreeStreamAdvance {
   VertexMetricGather gather;
   double *esc_ptr; // escape_num_slots device slots
+  // Excursion bound of the packet's starting box and the mover's step record
+  // (excursion_num_slots device slots; never null).
+  ExcursionBound xbound;
+  amrex::Long *exc_ptr;
 
   AMREX_GPU_DEVICE AMREX_FORCE_INLINE void
   operator()(const PacketTileData &ptd, const long ip,
@@ -121,8 +145,27 @@ struct FreeStreamAdvance {
     // Pre-step position: the last-in-domain metric anchor of the escape
     // energy tally (mcnux_escape.hxx convention).
     const double x0[3] = {x[0], x[1], x[2]};
-    geodesic_step_cellwise(gather, x, p, dt_start);
-    if (outside_domain(x, gather.prob_lo, gather.prob_hi))
+    // The starting position must itself be within the bound: it anchors the
+    // first gather and the escape tally. It is, for a packet that the last
+    // Redistribute() or the creation loop placed in this tile; one that is
+    // not has no checked position to gather at, whether or not it lies
+    // outside the domain, so it is counted as a violation and left alone.
+    ExcursionCheck chk =
+        classify_position(xbound, x, gather.prob_lo, gather.prob_hi, gather.dx);
+    if (!chk.within()) {
+      record_excursion(exc_ptr, chk);
+      return;
+    }
+    chk = geodesic_step_cellwise(gather, xbound, x, p, dt_start);
+    // The end-of-step position (the last sub-step can end anywhere: on the
+    // sub-step cap it takes the whole remainder).
+    if (chk.within())
+      chk = classify_position(xbound, x, gather.prob_lo, gather.prob_hi,
+                              gather.dx);
+    if (chk.outcome == Excursion::Violation)
+      record_excursion(exc_ptr, chk);
+    else if (chk.outcome == Excursion::Escape ||
+             outside_domain(x, gather.prob_lo, gather.prob_hi))
       tally_and_remove_escape(ptd, ip, gather, x0, p, esc_ptr);
     ptd.rdata(PIdx::x)[ip] = x[0];
     ptd.rdata(PIdx::y)[ip] = x[1];
@@ -155,6 +198,14 @@ struct EpisodeAdvance {
   double *audit_ptr; // episode_audit_num_slots device slots
   double *esc_ptr;   // escape_num_slots device slots
   double *sb_ptr;    // stats-scatterbox slots, or null (no statistics)
+  // Per-packet event log (mcnux_eventlog.hxx), off when its row pointer is
+  // null. Every construction site must pass it: an omitted trailing member
+  // is silently null and drops that pass's episodes from the log.
+  EventLogSink ev;
+  // Excursion bound of the packet's starting box and the mover's step record
+  // (excursion_num_slots device slots; never null).
+  ExcursionBound xbound;
+  amrex::Long *exc_ptr;
 
   AMREX_GPU_DEVICE AMREX_FORCE_INLINE void
   operator()(const PacketTileData &ptd, const long ip,
@@ -172,6 +223,18 @@ struct EpisodeAdvance {
         std::uint64_t(amrex::particle_impl::unpack_id(ptd.m_idcpu[ip])),
         std::uint64_t(amrex::particle_impl::unpack_cpu(ptd.m_idcpu[ip])));
 
+    // Excursion bound ([MCNX-GPU-05]): the outcome that ended the loop, if a
+    // checked position or cell lay beyond the bound. The starting position
+    // must itself be within it (see FreeStreamAdvance): it is the first
+    // escape-tally anchor.
+    ExcursionCheck exc =
+        classify_position(xbound, x, mgather.prob_lo, mgather.prob_hi,
+                          mgather.dx);
+    if (!exc.within()) {
+      record_excursion(exc_ptr, exc);
+      return;
+    }
+
     double dt_rem = dt_start;
     // Last-in-domain position anchor of the escape energy tally
     // (mcnux_escape.hxx convention): refreshed at every episode start
@@ -188,6 +251,12 @@ struct EpisodeAdvance {
     int n_scat = 0;
     int it = 0;
     for (; it < max_episodes_per_step && dt_rem > 0.0; ++it) {
+      // The episode-start position, before the metric gather below and
+      // before it can become the escape-tally anchor.
+      exc = classify_position(xbound, x, mgather.prob_lo, mgather.prob_hi,
+                              mgather.dx);
+      if (!exc.within())
+        break;
       if (!outside_domain(x, mgather.prob_lo, mgather.prob_hi)) {
         x_last_inside[0] = x[0];
         x_last_inside[1] = x[1];
@@ -252,6 +321,14 @@ struct EpisodeAdvance {
         left_domain = true;
         break;
       }
+
+      // The episode cell after the entry adjustment: the fluid read and the
+      // deposits below index it. After the domain-exit test, which keeps
+      // precedence.
+      exc = classify_cell(xbound, ic, mgather.prob_lo, mgather.prob_hi,
+                          mgather.dx);
+      if (!exc.within())
+        break;
 
       // (2) [MCNX-INT-06]: e increments by 1 at EVERY episode start
       // (step start, post-scatter, cell crossing; creation left e = 0,
@@ -324,23 +401,61 @@ struct EpisodeAdvance {
       // (5) The [MCNX-INT-02] competition.
       const EpisodeOutcome out = compete_episode(dt_s, dt_a, dt_exit, dt_rem);
 
-      // (6) Advance the geodesic over the episode segment.
-      geodesic_step(mgather, x, p, out.dt_event);
+      // (6) Advance the geodesic over the episode segment. The RK4 stages
+      // gather on the unpinned anchor, so each stage position is checked
+      // before it is read (CheckedVertexGather); a segment with a stage
+      // beyond the bound is discarded whole — nothing applied, nothing
+      // deposited — and ends the loop.
+      {
+        const double x_seg[3] = {x[0], x[1], x[2]};
+        const double p_seg[3] = {p[0], p[1], p[2]};
+        ExcursionCheck stage{};
+        const CheckedVertexGather checked{
+            &mgather, xbound, {x[0], x[1], x[2]}, &stage};
+        geodesic_step(checked, x, p, out.dt_event);
+        if (!stage.within()) {
+          for (int d = 0; d < 3; ++d) {
+            x[d] = x_seg[d];
+            p[d] = p_seg[d];
+          }
+          exc = stage;
+          break;
+        }
+      }
       dt_rem -= out.dt_event;
       amrex::Gpu::Atomic::AddNoRet(&audit_ptr[11], 1.0); // episode count
+
+      // Event log: one row per episode, appended where the episode ends
+      // (the five sites below). Rows carry the uniforms held in eu/su — no
+      // draw is made for the log.
+      const auto log_eventless = [&](const int kind) noexcept {
+        ev.append(make_event_row(q, e, kind, eu.u_s, eu.u_a, event_undrawn,
+                                 event_undrawn, static_cast<int>(s), N,
+                                 fluid_frame_energy_MeV(nu_code), out.dt_event,
+                                 x, p, pt_up, 0.0, 0.0));
+      };
 
       // Domain exit ([MCNX-GPU-05]): a packet that has left takes part in no
       // further event. This precedes the event branches because the inflated
       // exit time lets an event win the competition with x already across the
       // face; [MCNX-INT-02] fires an event only before the exit.
-      if (outside_domain(x, mgather.prob_lo, mgather.prob_hi))
+      if (outside_domain(x, mgather.prob_lo, mgather.prob_hi)) {
+        if (ev.on())
+          log_eventless(event_kind_escape);
         break;
+      }
 
       // (7) Branch on the outcome.
-      if (out.kind == EpisodeEnd::StepEnd)
+      if (out.kind == EpisodeEnd::StepEnd) {
+        if (ev.on())
+          log_eventless(event_kind_step_end);
         break;
-      if (out.kind == EpisodeEnd::CellExit)
+      }
+      if (out.kind == EpisodeEnd::CellExit) {
+        if (ev.on())
+          log_eventless(event_kind_cell_exit);
         continue; // new episode, undrawn remainder discarded
+      }
       if (out.kind == EpisodeEnd::Absorb) {
         // Absorption ([MCNX-INT-03]): deposit the packet's FULL content
         // (-N p^t, -N p_i, -l_s N via absorption_delta — no weight decay,
@@ -366,6 +481,8 @@ struct EpisodeAdvance {
         amrex::Gpu::Atomic::AddNoRet(&audit_ptr[8], detail::cabs(d.dPz));
         amrex::Gpu::Atomic::AddNoRet(&audit_ptr[9], detail::cabs(d.dL));
         amrex::Gpu::Atomic::AddNoRet(&audit_ptr[13], 1.0); // absorb count
+        if (ev.on())
+          log_eventless(event_kind_absorb);
         amrex::particle_impl::make_invalid(ptd.m_idcpu[ip]);
         break;
       }
@@ -400,6 +517,22 @@ struct EpisodeAdvance {
       p[0] = p_out.px;
       p[1] = p_out.py;
       p[2] = p_out.pz;
+      if (ev.on()) {
+        // Elasticity and null identity of the outgoing momentum
+        // (neutrino-matter-interactions.md, Verification, "Elasticity"),
+        // both relative, with the episode's frozen metric and u^mu: nu
+        // recomputed from p_out against the incoming nu, and the null
+        // closure p^t of p_out's spatial part against p_out.pt.
+        const double nu_back =
+            fluid_frame_energy(ms.alpha, ms.beta, p, p_out.pt, u4);
+        const double pt_closed = p_t_closure(p[0], p[1], p[2], gu, ms.alpha);
+        ev.append(make_event_row(
+            q, e, event_kind_scatter, eu.u_s, eu.u_a, su.u1, su.u2,
+            static_cast<int>(s), N, fluid_frame_energy_MeV(nu_code),
+            out.dt_event, x, p, p_out.pt,
+            detail::cabs(nu_back - nu_code) / nu_code,
+            detail::cabs(pt_closed - p_out.pt) / p_out.pt));
+      }
       deposit_delta(views, ic[0], ic[1], ic[2], d, dV, dt_step);
       amrex::Gpu::Atomic::AddNoRet(&audit_ptr[0], d.dPt);
       amrex::Gpu::Atomic::AddNoRet(&audit_ptr[1], d.dPx);
@@ -417,6 +550,14 @@ struct EpisodeAdvance {
 
     amrex::Gpu::Atomic::Max(&audit_ptr[12], double(it + 1));
 
+    // Episode cap reached with time left in the step: the loop ended on its
+    // bound, not on a [MCNX-INT-02] ending (every break above leaves
+    // it < max_episodes_per_step). Counted here, fatal in fold_episode_audit.
+    // Slot 12 cannot serve: it records it + 1, so a packet that legitimately
+    // ends on its last allowed episode reads the same there.
+    if (it == max_episodes_per_step && dt_rem > 0.0)
+      amrex::Gpu::Atomic::AddNoRet(&audit_ptr[15], 1.0);
+
     // Fold this packet's per-step scattering statistics into the gated
     // step buffer (Sum k, Sum k^2, packets sampled): the [MCNX-INT-02]
     // Poisson observable of the stats-scatterbox benchmark. Runs for
@@ -428,11 +569,24 @@ struct EpisodeAdvance {
       amrex::Gpu::Atomic::AddNoRet(&sb_ptr[2], 1.0);
     }
 
+    // Excursion bound ([MCNX-GPU-05]): the end-of-step position of a packet
+    // that is still alive and that no check above has stopped; then the
+    // outcome. A violation is counted here, once per packet (the caller's
+    // fold aborts the run); the packet is neither removed nor tallied.
+    const bool alive = (ptd.m_idcpu[ip] >> 63) != 0;
+    if (alive && exc.within())
+      exc = classify_position(xbound, x, mgather.prob_lo, mgather.prob_hi,
+                              mgather.dx);
+    if (exc.outcome == Excursion::Violation)
+      record_excursion(exc_ptr, exc);
+    else if (exc.outcome == Excursion::Escape)
+      left_domain = true;
+
     // Escape check ([MCNX-GPU-05]), with the last-in-domain metric anchor for
     // p^t: the only tally site, for both domain exits of the loop. Skipped for
     // packets the Absorb branch already invalidated (their validity bit is
     // clear); the caller's Redistribute() compacts both removal routes alike.
-    if ((ptd.m_idcpu[ip] >> 63) != 0 &&
+    if (alive && exc.outcome != Excursion::Violation &&
         (left_domain || outside_domain(x, mgather.prob_lo, mgather.prob_hi)))
       tally_and_remove_escape(ptd, ip, mgather, x_last_inside, p, esc_ptr);
 

@@ -1,0 +1,77 @@
+# Non-harness gate parfile: valid control twin of excursion_bound_driver_abort.par; this run is expected to take its transport step.
+#
+# [MCNX-GPU-05] excursion bound (specs/particle-container-and-gpu.md), episode-driver
+# site. Until the redistribution at the end of the step a packet stays in the
+# tile of its starting box, whose arrays reach only one ghost cell past the
+# box's valid cells here. A packet for which a gather, a fluid read, a deposit
+# or the end-of-step position would lie further out, inside the domain, aborts
+# the run from the mover that advanced it, before the access. The bound is
+# relative to the box, never to the starting cell: only packets that cross
+# the box face at x = 0 can violate it. It is driven by
+# agent_scripts/gate_paramcheck.sh.
+#
+# This file and excursion_bound_driver_abort.par must stay identical except for the single
+# CarpetX::dtfac line at the bottom.
+
+# ODESolvers and TestMCNuX supply the initial data (metric, fluid).
+ActiveThorns = "
+    CarpetX
+    IOUtil
+    ODESolvers
+    ADMBaseX
+    HydroBaseX
+    MCNuX
+    TestMCNuX
+"
+
+Cactus::presync_mode = "mixed-error"
+
+# One step is enough: the bound is per packet and per step.
+Cactus::cctk_itlast = 1
+
+# The eight packets of the "box face" fixture (mcnux_geodesic.cxx), on or
+# 2^-12 from the box face x = 0 and moving across it, advanced by the episode
+# driver with the opacities of MCNuX/test/ghost-fold-driver-twobox.par: nu_e
+# only absorbs and nu_e_bar only scatters, at ~7 mean free paths per 0.125;
+# nu_x is transparent. No emission, so no creation-step remainder pass. With
+# dt = 0.5 (two cells) the transparent nu_x packet, at least, enters the
+# second cell beyond the face; with dt = 0.125 (half a cell) none can.
+MCNuX::test_synthetic_packets = yes
+MCNuX::synthetic_packet_fixture = "box face"
+MCNuX::enable_interactions = yes
+MCNuX::enable_emission = no
+MCNuX::test_event_log = no
+MCNuX::trapped_scheme = "explicit"
+MCNuX::rng_seed = 1296518744
+MCNuX::opacity_source = "analytic"
+MCNuX::kappa_a0[0] = 4.0e-4
+MCNuX::kappa_s0[1] = 4.0e-4
+
+# Flat background.
+ADMBaseX::initial_data = "Cartesian Minkowski"
+ADMBaseX::initial_lapse = "one"
+ADMBaseX::initial_shift = "zero"
+
+# Uniform at-rest fluid.
+HydroBaseX::initial_hydro = "equilibration box"
+TestMCNuX::rho0 = 1.0e12
+TestMCNuX::T0 = 5.0
+TestMCNuX::Ye0 = 0.25
+
+# 16 x 8 x 8 cells over [-2, 2] x [-1, 1]^2 in two boxes that meet at x = 0:
+# dx = 0.25, and every grid function has the driver's default single ghost
+# cell, so the bound is G = 1 cell beyond the starting box. The time step is
+# dt = dtfac * dx.
+CarpetX::xmin = -2.0
+CarpetX::xmax = 2.0
+CarpetX::ncells_x = 16
+CarpetX::ncells_y = 8
+CarpetX::ncells_z = 8
+CarpetX::max_grid_size_x = 8
+
+# The log is the only observable: no file output.
+IO::parfile_write = no
+CarpetX::out_metadata = no
+CarpetX::out_performance = no
+
+CarpetX::dtfac = 0.5

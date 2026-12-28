@@ -424,6 +424,10 @@
 //                           nuebar}             [MCNX-OPA-04] (kappa_s ==
 //                                                 4 pi E^2 Phi0, electron
 //                                                 types; machine tier)
+// 198       excursion.classify.nan_violation      [MCNX-GPU-05] (a NaN cell
+//                                                 index or position is a
+//                                                 violation in its own
+//                                                 direction, never within)
 //
 // Tiers, per specs/README.md and the tolerance discussion in mcnux_units.hxx:
 //   * exact   — pass requires a measured error of identically 0 (KATs, the
@@ -638,6 +642,12 @@ void run_battery(Battery &b) {
   // mcnux_table_coeffs.hxx: the electron-type kappa_s is 4 pi E^2 times the
   // l = 0 Iso kernel moment, on the synthetic tables.
   append_elastic_rate_rows(b);
+
+  // Row 198 — the NaN case of the motion bound of
+  // specs/particle-container-and-gpu.md [MCNX-GPU-05] through
+  // mcnux_excursion.hxx. It is checked here and not by a static_assert
+  // because the device compilers do not constant-evaluate NaN operands.
+  append_excursion_rows(b);
 }
 
 // Size of the MCNuX::mcnux_selftest array as declared in interface.ccl.

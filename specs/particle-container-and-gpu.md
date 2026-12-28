@@ -28,8 +28,10 @@ distributed AMR particle population well-defined:
   [rng-and-statistical-acceptance](./rng-and-statistical-acceptance.md) and
   [packet-representation-and-sampling](./packet-representation-and-sampling.md) defer
   to this spec.
-- The **after-each-step ownership invariant** and the **bounded-motion precondition**
-  of local redistribution, including `Redistribute` timing under AMR.
+- The **after-each-step ownership invariant**, the **per-step excursion bound** that
+  keeps intra-step gathers and deposits inside the starting box's ghost region, and the
+  **bounded-motion precondition** of local redistribution, including `Redistribute`
+  timing under AMR.
 - The **anti-pattern warning** against the nearest in-stack particle code.
 
 This spec additionally owns the **table-residency mechanics** that
@@ -238,6 +240,67 @@ and compile-time components are equally admissible.
   positions have left the outer domain boundary are removed and tallied as escapes
   (per the `README.md` boundary policy) rather than redistributed.
 
+  **Interim rule (periodic domains).** A run with a periodic direction
+  (`CarpetX::periodic = yes` with any `CarpetX::periodic_<d> = yes`) and transport
+  active (emission, interactions, or the synthetic-packet fixture) aborts at
+  `CCTK_PARAMCHECK` with an error naming the parameter. A periodic run with none of the
+  three is not refused. Reason: the periodic shift is not applied to packets, so a
+  packet crossing a periodic face would be tallied and removed as an escape instead of
+  being wrapped. This is an interim default pending an owner decision, not a permanent
+  rule of the corpus; it is withdrawn when the periodic shift is implemented.
+
+  **Excursion-bound clause of [MCNX-GPU-05] (per-step packet motion bound).** Between
+  redistributions a packet stays in the tile of its *starting box* — the box that owns
+  its position at the start of the step, or, for a packet created during the step, the
+  box containing its creation cell — so every gather and deposit made for it indexes
+  that box's arrays, which extend only `g_d` ghost cells past the box's valid cells
+  `[lo_d, hi_d]` in direction `d`. Binding:
+  - *Measured quantity.* For a position `x`, let
+    `c_d = floor((x^d − x^d_problo)/Δx^d)` be its containing-cell index on the packet's
+    level, taken on the unshifted position (periodic shifts are applied only at
+    redistribution), and let its excursion be `e_d = max(lo_d − c_d, c_d − hi_d, 0)`,
+    in whole cells, relative to the starting box. Motion inside the starting box has
+    `e_d = 0` however many cells it spans; the bound is never a limit on displacement
+    from the starting cell or on `Δt`.
+  - *The bound.* `e_d ≤ G_d = g_d − m_d` in every direction `d`, for every position at
+    which a metric gather, a fluid-state read, or a source-term deposit is indexed
+    during the step — intermediate positions included, so an out-and-back excursion
+    counts — and for the packet's end-of-step position before redistribution. `g_d` is
+    the smallest ghost width, as actually allocated, among the grid functions the
+    movers gather from or deposit into; `m_d ≥ 0` is the number of cells beyond the
+    containing cell of a checked position that any access made for that position can
+    index. The baseline accesses — the eight vertices of the containing cell for the
+    vertex-centered metric, the containing cell for the cell-centered fluid state and
+    for the deposit — have `m_d = 0`, so the baseline bound is **`e_d ≤ g_d`: at most
+    the ghost width, in cells, beyond the starting box in each direction**. An access
+    that can index further (a wider stencil, an integrator stage evaluated at an
+    unchecked position) must either have that position checked too or be covered by a
+    nonzero `m_d`.
+  - *Movers.* The bound holds identically, through one shared definition of `e_d` and
+    `G_d`, for every operation that changes packet positions: the geodesic push, the
+    interaction-episode driver, and the creation-step remainder transport of newly
+    emitted packets.
+  - *Escapes.* A position outside the outer domain boundary in a non-periodic direction
+    is an escape, never a violation: the escape outcome takes precedence, and the
+    packet is removed and tallied as above. In-domain positions of a packet that later
+    escapes are bound like any other, and no grid access may be indexed beyond the
+    bound on an escaped packet's behalf (its tally uses in-domain data only).
+  - *Violation.* A violation is detected from the packet's realized positions (an a
+    posteriori per-packet measurement, not an a priori speed × Δt estimate, which would
+    reject conforming runs) and before the offending access: no array is read or
+    written outside its allocated region, not even in the aborting step. It is a
+    **fatal run abort** raised in the step in which it occurs, before any later
+    operation consumes that step's packets or source terms, with an error message that
+    names the bound (`G_d` in cells, the direction, and the mover). The check is always
+    on. A violation is never silent and never repaired — no clamping of the position or
+    the index, no dropped or relocated deposit, no silent removal of the packet. This
+    is what makes [hydro-coupling-source-terms](./hydro-coupling-source-terms.md)'s
+    cell-of-event tally ([MCNX-HYD-02]) hold for deposits made past a box face: ghost
+    deposits within the bound are returned to their owning cells; beyond it they would
+    have none.
+  - *Conforming runs are unaffected.* For a run with no violation the check changes no
+    packet state and no deposit, bitwise.
+
 - **[MCNX-GPU-06] Redistribution: bounded-motion precondition and AMR timing.** A
   *local* redistribute (`Redistribute(…, local = N)` / `RedistributeLocal(N)`) is
   admissible **only** under the proven precondition that no packet has moved more than
@@ -354,11 +417,39 @@ and compile-time components are equally admissible.
   rank, packets crossing box boundaries during the step) asserts after each step that
   the container's placement check passes (`OK()`—style: every packet's position is
   contained in the box/tile it is stored in, on the finest level covering it).
-- **Bounded-motion audit (exact).** In every deterministic benchmark, the
-  implementation's derived per-step motion bound `N` is recorded and compared against
-  the measured maximum per-step cell displacement; measured ≤ derived must hold in
-  every step of every benchmark. A local redistribute configured with the derived bound
-  passes the ownership check above.
+- **Bounded-motion audit (exact).** The excursion bound `e_d ≤ G_d` is enforced in
+  every run by the always-on check of the [MCNX-GPU-05] excursion-bound clause (a
+  violation aborts). The recorded bounded-motion audit — the derived bound and the
+  measured per-step maximum excursion archived as golden data, measured ≤ derived in
+  every step — is required in `ownership-multibox` only
+  ([verification-suite-design](./verification-suite-design.md)). A derived
+  local-redistribute bound `N` ([MCNX-GPU-06]) is required only of an implementation
+  that uses local redistribution; there, a local redistribute configured with the
+  derived `N` passes the ownership check above. The measured side is the per-packet
+  excursion measurement of the [MCNX-GPU-05] excursion-bound clause (its per-step
+  maximum), taken once and shared by the abort and the audit.
+- **Excursion-bound gate (exact criterion).** A deliberately-aborting run cannot be a
+  harness test, so the [MCNX-GPU-05] excursion-bound clause is checked by a non-harness
+  script gate: a pinned run with ≥ 2 boxes and packets crossing the interior box face,
+  in two parfiles that differ in exactly one parameter line. The violating twin (its
+  step carries packets more than `G_d` cells past their starting box) exits nonzero
+  with the MCNuX error message naming the bound; the valid twin completes its steps
+  with exit status 0. At least one such pair is required; a pair per mover is
+  admissible. The pairs are named `excursion_bound_{push,driver,remainder}_{abort,ok}`,
+  one per mover, and belong to the non-harness script gates (currently
+  `agent_scripts/gate_paramcheck.sh`, with parameter files under `agent_scripts/gates/`).
+  Exact companion criterion: every existing benchmark and gate keeps its
+  outcome and its golden data unchanged, including the single-box benchmarks whose
+  packets travel more than `g_d` cells per step inside their box or out through the
+  domain boundary.
+- **Periodic-refusal gate (exact criterion).** The interim rule of [MCNX-GPU-05] for
+  periodic domains is checked by the pair `periodic_transport_{abort,ok}` of the
+  non-harness script gates (currently `agent_scripts/gate_paramcheck.sh`, with parameter
+  files under `agent_scripts/gates/`): two parfiles with transport active that differ in
+  exactly one parameter line. The periodic twin exits nonzero at `CCTK_PARAMCHECK`,
+  before any evolution, with the MCNuX error message naming the parameter; the
+  non-periodic twin completes its steps with exit status 0. The gate is interim like the
+  rule it checks and is withdrawn with it.
 - **Id-contract test (exact).** Over a pinned multi-step run with creation and removal,
   all live ids are pairwise distinct, no removed id reappears, ids are immutable, and
   bit 63 is clear on every `idcpu`.
@@ -408,6 +499,10 @@ declared here and covered by the
   binning for locality, and buffer growth policy.
 - Local vs global `Redistribute` per step — subject to [MCNX-GPU-06]'s precondition —
   and how the motion bound is computed or over-estimated.
+- How the [MCNX-GPU-05] excursion bound is checked: where in each mover the check sits,
+  how the violation reaches the host (count, maximum excess, flag), the exact message
+  wording beyond the required content, and which single parameter line the gate twins
+  differ in — provided the check precedes the access it protects.
 - Guard-cell buffering strategy for deposition (direct atomics into the MultiFab vs
   per-tile buffers merged afterward), provided tallies land in the owning cells and the
   conservation ledger of
@@ -445,6 +540,12 @@ declared here and covered by the
   single-rate stepping (`CarpetX::use_subcycling = no`, pinned in
   [carpetx-thorn-integration](./carpetx-thorn-integration.md)). Subcycled transport
   would need per-level redistribution cadence rules specified here before adoption.
+- **Open question: excursion bound at refinement boundaries.** The [MCNX-GPU-05]
+  excursion-bound clause is stated per level, in that level's cells, and its
+  verification is unigrid. Whether a deposit made in a ghost cell at a coarse–fine
+  boundary reaches an owning cell even within the bound is not yet specified. Note also
+  that the bound is relative to the box layout: the same step may conform on one box
+  decomposition and abort on a finer one.
 - **Assumption: tables are grid-independent.** The resident tables are functions of
   the fluid state only, so regridding, level changes, and redistribution never touch
   the residency layer; nothing re-uploads on regrid.
