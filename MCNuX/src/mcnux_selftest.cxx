@@ -567,6 +567,37 @@
 //                                                 operator in a device
 //                                                 kernel agrees with the
 //                                                 host)
+// 240       fluid.u.norm_flat_static              packet-representation-
+//                                                 and-sampling.md u^mu
+//                                                 normalization clause
+//                                                 (flat, v = 0:
+//                                                 u = (1,0,0,0) and
+//                                                 g(u,u) = -1 exactly,
+//                                                 check accepts)
+// 241       fluid.u.norm_flat_boosted             same clause (flat,
+//                                                 W != 1: g(u,u) = -1 and
+//                                                 alpha u^t = independent
+//                                                 W at 1e-14, accepts)
+// 242       fluid.u.norm_curved_static            same clause (non-flat
+//                                                 alpha, beta, gamma,
+//                                                 v = 0: g(u,u) = -1 at
+//                                                 1e-14, accepts)
+// 243       fluid.u.norm_curved_boosted           same clause (non-flat,
+//                                                 W != 1: g(u,u) = -1 and
+//                                                 alpha u^t = independent
+//                                                 W at 1e-14, accepts)
+// 244       fluid.u.superluminal_rejected         same clause (v^2 = 1
+//                                                 exactly and v^2 > 1, flat
+//                                                 and non-flat: the check
+//                                                 refuses the lift)
+// 245       fluid.u.nonfinite_rejected            same clause (NaN / +-inf
+//                                                 velocity component, NaN
+//                                                 or zero lapse, NaN
+//                                                 metric: refused)
+// 246       fluid.u.subluminal_accepted           same clause (v^2 just
+//                                                 below 1, large finite W:
+//                                                 accepted, no false
+//                                                 positive)
 //
 // Tiers, per specs/README.md and the tolerance discussion in mcnux_units.hxx:
 //   * exact   — pass requires a measured error of identically 0 (KATs, the
@@ -829,6 +860,14 @@ void run_battery(Battery &b) {
   // null closure on flat-static, boosted and curved fixtures, the atom pin,
   // and the exchange as one effective scattering.
   append_diffusion_exchange_rows(b);
+
+  // Rows 240..246 — the u^mu normalization check at consumption,
+  // specs/packet-representation-and-sampling.md ("Conventions restated"),
+  // through valencia_four_velocity and four_velocity_is_normalizable of
+  // mcnux_fluid.hxx: g_munu u^mu u^nu = -1 for static and boosted states on
+  // flat and non-flat metrics, and the detection of superluminal and
+  // non-finite velocities (runtime rows: no NaN ever enters constexpr code).
+  append_fluid_normalization_rows(b);
 }
 
 // Size of the MCNuX::mcnux_selftest array as declared in interface.ccl.

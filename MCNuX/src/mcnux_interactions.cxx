@@ -139,6 +139,12 @@ void fold_episode_audit(const amrex::Gpu::DeviceVector<double> &audit_dev,
                "performed scattering ([MCNX-TRP-06])",
                who, long(a[16]), long(a[11]));
 
+  // u^mu normalization check at consumption (mcnux_fluid.hxx). First, so
+  // that it wins over the errors below.
+  if (a[17] != 0.0)
+    CCTK_VERROR("MCNuX episode %s: %s; %ld episodes stopped", who,
+                four_velocity_error_text, long(a[17]));
+
   if (a[14] != 0.0)
     CCTK_VERROR("MCNuX episode %s: %ld table evaluations returned a "
                 "coefficient that is not finite ([MCNX-INT-05])",

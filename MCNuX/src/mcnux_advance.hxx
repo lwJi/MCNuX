@@ -97,15 +97,18 @@ inline constexpr int max_episodes_per_step = 10000;
 // transported); 16 diffusion hand-offs ([MCNX-TRP-06]), counted where the
 // criterion is found to hold. A diffusion episode's exchange is tallied in
 // 0..9 as one effective scattering ([MCNX-TRP-10]) but is NOT a scattering
-// event: slot 10 counts performed [MCNX-INT-04] events only. Slots are
+// event: slot 10 counts performed [MCNX-INT-04] events only. 17 episodes
+// whose lifted fluid u^mu is not finite (must stay zero: v^2 >= 1 or a
+// non-finite velocity/metric, four_velocity_is_normalizable in
+// mcnux_fluid.hxx; the episode stops before any use of u^mu). Slots are
 // appended, never renumbered.
-inline constexpr int episode_audit_num_slots = 17;
+inline constexpr int episode_audit_num_slots = 18;
 
 // Host-side fold of one pass's episode-audit buffer (defined in
 // mcnux_interactions.cxx, the accumulators' owner): ACCUMULATES into
 // interaction_step_audit() — which only MCNuX_EpisodeDriver resets — and into
 // the run-cumulative absorption count, and prints the pass's event-count log
-// line under the caller's label. Aborts if slot 14 or slot 15 is nonzero.
+// line under the caller's label. Aborts if slot 17, 14 or 15 is nonzero.
 // Call after the kernels are synchronized.
 void fold_episode_audit(const amrex::Gpu::DeviceVector<double> &audit_dev,
                         const char *who);
@@ -420,6 +423,14 @@ struct EpisodeAdvance {
       const FluidSample fs = fgather.at_cell(ic);
       double u4[4];
       valencia_four_velocity(ms.alpha, ms.beta, ms.g, fs.vel, u4);
+      // u^mu normalization check at consumption (mcnux_fluid.hxx): a lift
+      // that is not finite stops the packet here, before the fluid-frame
+      // energy, the coefficients, any draw, deposit or log row. Counted,
+      // fatal in fold_episode_audit.
+      if (!four_velocity_is_normalizable(u4)) {
+        amrex::Gpu::Atomic::AddNoRet(&audit_ptr[17], 1.0);
+        break;
+      }
       const double nu_code =
           fluid_frame_energy(ms.alpha, ms.beta, p, pt_up, u4);
 
