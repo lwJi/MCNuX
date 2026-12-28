@@ -233,6 +233,64 @@ and compile-time components are equally admissible.
   [packet-representation-and-sampling](./packet-representation-and-sampling.md) from
   packet ids.
 
+  **Checkpoint/recovery clause of [MCNX-GPU-04] (the run spans its recoveries).** "The
+  entire run" includes every checkpoint/recovery cycle: a run recovered from a
+  checkpoint is the same run, so an id issued before the checkpoint — live or retired —
+  is never issued again after recovery. The packet population, the id-issuance state,
+  the per-packet RNG identity `(q, e)`, and the run-cumulative accumulators (the escape
+  tallies of [MCNX-GPU-05], the clamp counters of [MCNX-GPU-11]) are therefore
+  transport state that a recovered run must either carry over faithfully or refuse to
+  continue from. A recovered run never silently continues transport from an empty or
+  partial population, and never silently reissues ids.
+
+  **Interim rule (recovered runs).** A run that recovers from a checkpoint with
+  transport active (emission, interactions, or the synthetic-packet fixture) aborts
+  with an MCNuX error that names recovery as the cause, before the recovered run's
+  first transport step and before any evolution. Binding details:
+  - *What is tested.* That the run actually recovered from a checkpoint, not that
+    recovery was merely requested: a run that requests recovery, finds no checkpoint and
+    starts fresh is not refused. A recovered run with none of the three active is not
+    refused.
+  - *Writing is not refused.* A run with transport active may write checkpoints. Under
+    this rule such a checkpoint holds no packet state: the packet population, the
+    id-issuance state and the cumulative accumulators are not checkpoint state.
+  - *Source terms are unaffected.* The source-term variables stay checkpoint state, and
+    a recovered run that is not refused presents them to the partner unaltered, exactly
+    as [hydro-coupling-source-terms](./hydro-coupling-source-terms.md) [MCNX-HYD-01]
+    requires; this rule narrows which recovered runs may continue, never what a
+    checkpoint/recovery cycle may do to the partner-visible values. The
+    checkpoint/recovery leg of [MCNX-HYD-01] is therefore exercised by a recovered run
+    with transport inactive for as long as this rule stands.
+  - *Never silent, never repaired.* No warning-and-continue, no automatic re-seeding of
+    the population, no automatic disabling of transport.
+
+  Reason: nothing saves or restores the packets or the id-issuance state, so a
+  recovered run would continue with an empty population, drop the radiation field
+  without any error, and reissue ids already used before the checkpoint. This is an
+  interim default pending an owner decision, not a permanent rule of the corpus; it is
+  withdrawn when packet-state persistence (below) is adopted.
+
+  **What persistence must guarantee, if the owner adopts it instead.** The refusal is
+  then replaced — explicitly, in this clause — by all of the following:
+  - *Population.* Every live packet is restored with every component of the schema
+    above bitwise equal to its checkpointed value, `q` and `e` included, and the
+    [MCNX-GPU-05] ownership invariant holds before the first transport operation of the
+    recovered run touches a packet.
+  - *Id uniqueness across the whole run.* Id issuance continues from the checkpointed
+    state on every rank: no id issued before the checkpoint, live or retired, is issued
+    after recovery, including when the recovered run uses a different rank count or box
+    layout; bit 63 stays clear.
+  - *RNG identity continuity.* With the seed `S` unchanged, every draw made after
+    recovery is the same `u(S, q, e, k)` the uninterrupted run would have made: event
+    counters resume from their checkpointed values, and no `(q, e, k)` tuple is
+    evaluated for two different draws.
+  - *Tallies and counters.* The escape tallies, the clamp counters and the
+    transport-step counter continue their run-cumulative sequences across recovery; no
+    total restarts from zero.
+  - *Observable.* At the single-rank exact tier, a run checkpointed and recovered at
+    step n has, after every later step, a packet population and cumulative tallies
+    bitwise identical to those of the uninterrupted run at the same seed.
+
 - **[MCNX-GPU-05] After-step ownership invariant.** At the end of every transport step,
   every packet resides on the rank, level, grid, and tile that owns its current
   position, in the sense of the AMReX `Redistribute` contract (finest level covering
@@ -450,6 +508,20 @@ and compile-time components are equally admissible.
   before any evolution, with the MCNuX error message naming the parameter; the
   non-periodic twin completes its steps with exit status 0. The gate is interim like the
   rule it checks and is withdrawn with it.
+- **Recovery-refusal gate (exact criterion).** The interim rule of [MCNX-GPU-04] for
+  recovered runs is checked by the pair `recovery_transport_{abort,ok}` of the
+  non-harness script gates (currently `agent_scripts/gate_paramcheck.sh`, with parameter
+  files under `agent_scripts/gates/`). A pinned run first writes a checkpoint and exits
+  with status 0. Two parfiles then recover from that same checkpoint and differ in
+  exactly one parameter line. The twin with transport active exits nonzero with the
+  MCNuX error message naming recovery, having completed no evolution step; the twin with
+  transport inactive recovers and completes its steps with exit status 0. Exact
+  companion criteria: the same transport-active parfile started with no checkpoint
+  present (a fresh start) completes with exit status 0, and every existing benchmark and
+  gate keeps its outcome and its golden data unchanged. The gate needs no tables. It is
+  interim like the rule it checks and is withdrawn with it; if persistence is adopted,
+  it is replaced by a recovered-versus-uninterrupted comparison at the exact tier (the
+  *Observable* item of the [MCNX-GPU-04] checkpoint/recovery clause).
 - **Id-contract test (exact).** Over a pinned multi-step run with creation and removal,
   all live ids are pairwise distinct, no removed id reappears, ids are immutable, and
   bit 63 is clear on every `idcpu`.
@@ -503,6 +575,10 @@ declared here and covered by the
   how the violation reaches the host (count, maximum excess, flag), the exact message
   wording beyond the required content, and which single parameter line the gate twins
   differ in — provided the check precedes the access it protects.
+- How a recovered run is detected for the interim rule of [MCNX-GPU-04], the schedule
+  point of the refusal (provided it precedes the first transport step and any
+  evolution), the message wording beyond naming recovery, and which single parameter
+  line the gate twins differ in.
 - Guard-cell buffering strategy for deposition (direct atomics into the MultiFab vs
   per-tile buffers merged afterward), provided tallies land in the owning cells and the
   conservation ledger of
@@ -553,8 +629,18 @@ declared here and covered by the
   checkpointed; a restarted run re-executes the [MCNX-GPU-08] load/upload from the
   parameter paths, and the provenance pin of the production tables (the committed
   snapshots of [opacity-eos-evaluation](./opacity-eos-evaluation.md)) makes the
-  reloaded content identical. Clamp counters restart from zero unless the reporting
-  channel states otherwise.
+  reloaded content identical. Clamp counters and escape tallies restart from zero on
+  recovery; under the interim rule of [MCNX-GPU-04] for recovered runs this is
+  unobservable, because a recovered run with transport active is refused and one with
+  transport inactive evaluates no table and removes no packet. It stops being
+  admissible if packet-state persistence is adopted (the totals must then continue).
+- **Open question (owner decision): packet state across checkpoint/recovery.** Two
+  rules are consistent with [MCNX-GPU-04]: persist the population, the id-issuance
+  state and the cumulative accumulators, or refuse a recovered run with transport
+  active. The refusal is adopted as the interim default; the persistence guarantees
+  are recorded in the [MCNX-GPU-04] checkpoint/recovery clause so that adopting them
+  is an explicit replacement, not a silent change. Until then a production run that
+  must be restarted cannot continue its transport.
 - **Open question: NES/Pair/Brem residency.** Deliberately deferred with the rate
   assembly of [opacity-eos-evaluation](./opacity-eos-evaluation.md); when that open
   question resolves, the additional tables and any per-table memory-budget policy are
