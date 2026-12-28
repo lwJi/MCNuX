@@ -53,8 +53,11 @@
 #     the episode driver and the creation-step remainder pass alike, sorted
 #     by (packet key q, event counter e); unused rows are zero. Each row
 #     holds how the episode ended, the uniforms it consumed (-1 where not
-#     drawn), the packet's weight and species, and its state after the
-#     episode. MCNuX_EventLog audits every row before it is written and
+#     drawn), the packet's weight and species, its state after the
+#     episode, and the four inputs of the episode competition (step
+#     remainder at episode start, cell-exit bound, sampled scattering and
+#     absorption times), from which the outcome and the segment length can
+#     be recomputed. MCNuX_EventLog audits every row before it is written and
 #     aborts the run on any failure: the uniforms equal u(S, q, e, k) of the
 #     [MCNX-INT-06] map bitwise, two draws per eventless or absorbing episode
 #     and four per scattering one, e advancing by exactly 1 per episode from

@@ -52,15 +52,18 @@ const char *violation_text(const int code) {
   case event_row_bad_kind:
     return "unknown episode outcome code";
   case event_row_bad_ndraw:
-    return "draw count is not 4 (scattering) / 2 (otherwise)";
+    return "draw count is not 4 (scattering) / 5 (diffusion) / 2 (otherwise)";
   case event_row_bad_channel:
     return "the k = 0, 1 uniforms are not u(S, q, e, 0), u(S, q, e, 1)";
   case event_row_bad_direction:
     return "the k = 2, 3 uniforms are not u(S, q, e, 2), u(S, q, e, 3)";
   case event_row_extra_draw:
-    return "direction draws on an episode that did not end in scattering";
+    return "a draw in a slot the episode did not consume (k = 2, 3 without "
+           "scattering, or k = 4 on a discrete episode)";
   case event_row_bad_residual:
     return "elasticity or null-closure residual outside [0, 1e-14]";
+  case event_row_bad_diffusion:
+    return "the diffusion uniforms are not u(S, q, e, 0..4)";
   default:
     return "unknown rule";
   }
@@ -149,7 +152,8 @@ extern "C" void MCNuX_EventLog(CCTK_ARGUMENTS) {
   CCTK_REAL *const cols[event_row_width] = {
       evl_q,  evl_e,   evl_kind,   evl_ndraw,   evl_u0, evl_u1, evl_u2,
       evl_u3, evl_species, evl_w,  evl_nu,      evl_dt, evl_x,  evl_y,
-      evl_z,  evl_dx,  evl_dy,     evl_dz,      evl_res_nu, evl_res_null};
+      evl_z,  evl_dx,  evl_dy,     evl_dz,      evl_res_nu, evl_res_null,
+      evl_u4, evl_dt_rem, evl_dt_exit, evl_dt_s, evl_dt_a};
 
   const int nrows = event_log_capacity();
   for (int c = 0; c < event_row_width; ++c)
@@ -184,7 +188,9 @@ extern "C" void MCNuX_EventLog(CCTK_ARGUMENTS) {
   const std::uint64_t S = static_cast<std::uint64_t>(rng_seed);
   static std::map<std::uint64_t, PacketTrace> trace;
 
-  long n_kind[6] = {};
+  // Indexed by kind code; the per-row audit has already rejected any code
+  // outside 1..event_kind_diffusion.
+  long n_kind[event_kind_diffusion + 1] = {};
   double max_res_nu = 0.0, max_res_null = 0.0;
   for (const EventRow &row : rows) {
     const double qd = row.v[ev_col_q];
@@ -192,20 +198,25 @@ extern "C" void MCNuX_EventLog(CCTK_ARGUMENTS) {
     const int code = event_row_violation(S, row);
     if (code != event_row_ok)
       CCTK_VERROR("MCNuX event log audit, iteration %d, q = %.17g, e = %.17g, "
-                  "kind %.17g: %s (u = %.17g, %.17g, %.17g, %.17g; ndraw = "
-                  "%.17g; residuals %.17g, %.17g) ([MCNX-INT-06], "
-                  "[MCNX-INT-04])",
+                  "kind %.17g: %s (u = %.17g, %.17g, %.17g, %.17g, %.17g; "
+                  "ndraw = %.17g; residuals %.17g, %.17g) ([MCNX-INT-06], "
+                  "[MCNX-INT-04], [MCNX-TRP-07])",
                   int(cctk_iteration), qd, ed, row.v[ev_col_kind],
                   violation_text(code), row.v[ev_col_u0], row.v[ev_col_u1],
-                  row.v[ev_col_u2], row.v[ev_col_u3], row.v[ev_col_ndraw],
-                  row.v[ev_col_res_nu], row.v[ev_col_res_null]);
+                  row.v[ev_col_u2], row.v[ev_col_u3], row.v[ev_col_u4],
+                  row.v[ev_col_ndraw], row.v[ev_col_res_nu],
+                  row.v[ev_col_res_null]);
 
     const std::uint64_t q = static_cast<std::uint64_t>(qd);
     const std::uint32_t e = static_cast<std::uint32_t>(ed);
     const int kind = int(row.v[ev_col_kind]);
     ++n_kind[kind];
-    max_res_nu = std::max(max_res_nu, row.v[ev_col_res_nu]);
-    max_res_null = std::max(max_res_null, row.v[ev_col_res_null]);
+    // The residual columns are residuals on discrete rows only (a diffusion
+    // row's are kind-specific payload).
+    if (kind != event_kind_diffusion) {
+      max_res_nu = std::max(max_res_nu, row.v[ev_col_res_nu]);
+      max_res_null = std::max(max_res_null, row.v[ev_col_res_null]);
+    }
 
     const auto it = trace.find(q);
     if (it == trace.end()) {
@@ -252,16 +263,19 @@ extern "C" void MCNuX_EventLog(CCTK_ARGUMENTS) {
       t.removed = true;
     if (kind == event_kind_step_end)
       t.step_end_iter = int(cctk_iteration);
+    // Whether a diffusion row ends its packet's step is the rule of the
+    // diffusion episode's own task; no rule is applied to it here.
   }
 
   CCTK_VINFO("MCNuX event log: iteration %d, %zu rows (%ld scatter, %ld "
-             "absorb, %ld cell exit, %ld step end, %ld escape), %zu packets "
-             "traced so far; max elasticity residual %.3g, max null residual "
-             "%.3g; draw-map audit passed",
+             "absorb, %ld cell exit, %ld step end, %ld escape, %ld "
+             "diffusion), %zu packets traced so far; max elasticity residual "
+             "%.3g, max null residual %.3g; draw-map audit passed",
              int(cctk_iteration), rows.size(), n_kind[event_kind_scatter],
              n_kind[event_kind_absorb], n_kind[event_kind_cell_exit],
              n_kind[event_kind_step_end], n_kind[event_kind_escape],
-             trace.size(), max_res_nu, max_res_null);
+             n_kind[event_kind_diffusion], trace.size(), max_res_nu,
+             max_res_null);
 }
 
 } // namespace MCNuX
