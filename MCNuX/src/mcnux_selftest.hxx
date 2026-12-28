@@ -123,6 +123,7 @@ void append_elastic_rate_rows(Battery &b);        // rows 196..197
 void append_excursion_rows(Battery &b);           // row 198
 void append_provenance_rows(Battery &b);          // rows 199..203
 void append_diffusion_rows(Battery &b);           // rows 204..215
+void append_diffusion_momentum_rows(Battery &b);  // rows 216..226
 
 } // namespace MCNuX
 

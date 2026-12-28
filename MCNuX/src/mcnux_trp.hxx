@@ -47,8 +47,10 @@
 // override of [MCNX-TRP-05] (TrpParams::alpha_fixed below) may replace the
 // rule for verification runs. Out of scope here (later tasks): the alpha ->
 // 1 bitwise-limit benchmark itself ([MCNX-TRP-05]) and the diffusion scheme
-// ([MCNX-TRP-06], [MCNX-TRP-07], [MCNX-TRP-09], [MCNX-TRP-10]); its
-// displacement law [MCNX-TRP-08] lives in mcnux_diffusion.hxx. The alpha in (0, 1] range is the corpus's recorded
+// ([MCNX-TRP-06], [MCNX-TRP-07], [MCNX-TRP-09]); its displacement law
+// [MCNX-TRP-08] and the pure math of its correlated-momentum law
+// [MCNX-TRP-10] live in mcnux_diffusion.hxx. The alpha in (0, 1] range is
+// the corpus's recorded
 // assumption (trapped-regime-treatment.md, "Open questions"); enforcement is
 // the param.ccl range clause's job, not this pure map's.
 //

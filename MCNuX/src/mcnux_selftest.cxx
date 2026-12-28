@@ -473,6 +473,41 @@
 // 215       diffusion.device.host_agreement       [MCNX-TRP-08] (the sampler
 //                                                 in a device kernel agrees
 //                                                 with the host)
+// 216..218  diffusion.B.{nodes, interpolation,
+//                         clamp_monotone}         [MCNX-TRP-10] (B(0.05 i) ==
+//                                                 the 21 tabulated values
+//                                                 bitwise; the linear
+//                                                 interpolant between nodes
+//                                                 to 1e-14; f_free clamped
+//                                                 to [0, 1], B > 1 and
+//                                                 non-increasing)
+// 219..220  diffusion.cos_theta2.{law, range}     [MCNX-TRP-10] (cos theta2
+//                                                 == B - (1 + B) ((B - 1)/
+//                                                 (B + 1))^r to 1e-14 at
+//                                                 pinned (f_free, r); finite
+//                                                 and in [-1, 1] over a
+//                                                 grid)
+// 221       diffusion.momentum.atom_exact         [MCNX-TRP-10] (atom: cos
+//                                                 theta2 == 1 and n_out ==
+//                                                 n_f bitwise for every r,
+//                                                 including r = 0)
+// 222..223  diffusion.momentum.{unit_norm,
+//                                polar_angle}     [MCNX-TRP-10] (|n_out| == 1
+//                                                 and n_out . n_f == cos
+//                                                 theta2 to 1e-14)
+// 224       diffusion.momentum.azimuth_convention [MCNX-TRP-10] (phi2 is
+//                                                 measured from e1 towards
+//                                                 e2 of the documented
+//                                                 basis)
+// 225       diffusion.momentum.nonatom_f1         [MCNX-TRP-10] (f_free == 1
+//                                                 without the atom flag
+//                                                 samples B_20: it is not
+//                                                 the pin)
+// 226       diffusion.momentum.device_host_agreement
+//                                                 [MCNX-TRP-10] (the
+//                                                 direction in a device
+//                                                 kernel agrees with the
+//                                                 host)
 //
 // Tiers, per specs/README.md and the tolerance discussion in mcnux_units.hxx:
 //   * exact   — pass requires a measured error of identically 0 (KATs, the
@@ -708,6 +743,13 @@ void run_battery(Battery &b) {
   // atom, the single-draw branch, the continuous-branch inversion to 1e-12
   // in r~, the causal cap, and the r~ <-> r_d round trip.
   append_diffusion_rows(b);
+
+  // Rows 216..226 — the correlated-momentum law of
+  // specs/trapped-regime-treatment.md [MCNX-TRP-10] through
+  // mcnux_diffusion.hxx: the 21-value B table and its linear interpolant,
+  // the polar-angle law, the atom pin, and the outgoing unit direction about
+  // the free-streaming direction.
+  append_diffusion_momentum_rows(b);
 }
 
 // Size of the MCNuX::mcnux_selftest array as declared in interface.ccl.

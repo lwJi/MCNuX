@@ -1,13 +1,16 @@
 // ---------------------------------------------------------------------------
-// Rows 204..215 of the MCNuX unit self-test battery (index -> name table in
-// mcnux_selftest.cxx) — the two-branch diffusion displacement law of
-// specs/trapped-regime-treatment.md [MCNX-TRP-08] through mcnux_diffusion.hxx.
+// Rows 204..226 of the MCNuX unit self-test battery (index -> name table in
+// mcnux_selftest.cxx) — the diffusion laws of
+// specs/trapped-regime-treatment.md through mcnux_diffusion.hxx: the
+// two-branch displacement law [MCNX-TRP-08] (rows 204..215,
+// append_diffusion_rows) and the correlated-momentum law [MCNX-TRP-10] (rows
+// 216..226, append_diffusion_momentum_rows).
 //
-// The law's functions are not constexpr (erf, erfc, exp, expm1, sqrt), so all
-// of its checks are here. Every row is boolean or bitwise, so the golden data
-// holds only 0/1 and does not depend on the math library. The reference forms
-// of F and G below are retyped from the spec and share nothing with the
-// header but the standard library.
+// The laws' functions are not constexpr (erf, erfc, exp, expm1, sqrt, pow,
+// sin, cos), so their checks are here. Every row is boolean or bitwise, so
+// the golden data holds only 0/1 and does not depend on the math library.
+// The reference forms (F, G, the B table, the polar-angle law) are retyped
+// from the spec and share nothing with the header but the standard library.
 // ---------------------------------------------------------------------------
 
 #include "mcnux_selftest.hxx"
@@ -327,6 +330,381 @@ void append_diffusion_rows(Battery &b) {
              g.f_free <= 1.0;
     }
     b.add_boolean("diffusion.device.host_agreement", ok);
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Rows 216..226 — the correlated-momentum law [MCNX-TRP-10]
+// ---------------------------------------------------------------------------
+
+namespace {
+
+// The 21 tabulated values B_i = B(0.05 i), retyped from the spec (:298-300).
+constexpr double ref_B_table[21] = {1000,  18.74,  7.52, 4.75, 3.51, 2.78,
+                                    2.32,  2.00,   1.77, 1.60, 1.47, 1.36,
+                                    1.28,  1.21,   1.15, 1.10, 1.07, 1.04,
+                                    1.019, 1.0027, 1.0000001};
+
+// cos theta2 = B - (1 + B) ((B - 1)/(B + 1))^r, retyped (:288).
+double ref_cos_theta2(double B, double r) {
+  return B - (1 + B) * std::pow((B - 1) / (B + 1), r);
+}
+
+// One direction input.
+struct MomentumCase {
+  UnitVector3 n_f;
+  double f_free;
+  bool atom;
+  double r, u_phi;
+};
+
+static_assert(std::is_trivially_copyable<MomentumCase>::value,
+              "cases are copied to the device");
+
+// The polar axes: the six axis directions (the -z pole is where a
+// single-chart basis would be singular), and generic directions of the
+// isotropic draw, including its u1 = 0 pole and near-pole points.
+std::vector<UnitVector3> momentum_axes() {
+  std::vector<UnitVector3> axes{{1.0, 0.0, 0.0},  {-1.0, 0.0, 0.0},
+                                {0.0, 1.0, 0.0},  {0.0, -1.0, 0.0},
+                                {0.0, 0.0, 1.0},  {0.0, 0.0, -1.0}};
+  const double u1s[] = {0.0, 1e-12, 0.03, 0.31, 0.5, 0.77, 1.0 - 1e-12,
+                        1.0 - two_m53};
+  const double u2s[] = {0.0, 0.11, 0.37, 0.64, 0.93};
+  for (const double u1 : u1s)
+    for (const double u2 : u2s)
+      axes.push_back(fluid_frame_direction(u1, u2));
+  return axes;
+}
+
+constexpr double momentum_f[] = {0.0,  0.01, 0.05, 0.125, 0.35, 0.5,
+                                 0.62, 0.8,  0.95, 0.999, 1.0};
+constexpr double momentum_r[] = {0.0, two_m53,  1e-3, 0.25,
+                                 0.5, 0.875,    0.999, 1.0 - two_m53};
+constexpr double momentum_u_phi[] = {0.0, 0.125, 0.25,         0.4,
+                                     0.5, 0.71,  0.75, 1.0 - two_m53};
+
+// The non-atom grid: every axis with every (f_free, r, u_phi), f_free = 1
+// (without the atom flag) included.
+std::vector<MomentumCase> momentum_grid() {
+  std::vector<MomentumCase> cases;
+  for (const UnitVector3 &n : momentum_axes())
+    for (const double f : momentum_f)
+      for (const double r : momentum_r)
+        for (const double u : momentum_u_phi)
+          cases.push_back({n, f, false, r, u});
+  return cases;
+}
+
+// The atom: f_free = 1 with the flag set, for every r (r = 0 included) and
+// several azimuth draws, over every axis.
+std::vector<MomentumCase> momentum_atom_cases() {
+  std::vector<MomentumCase> cases;
+  for (const UnitVector3 &n : momentum_axes())
+    for (const double r : {0.0, two_m53, 0.5, 1.0 - two_m53})
+      for (const double u : {0.0, 0.25, 0.6, 1.0 - two_m53})
+        cases.push_back({n, 1.0, true, r, u});
+  return cases;
+}
+
+DiffusionMomentum momentum_of(const MomentumCase &c) {
+  return diffusion_momentum_direction(c.n_f, c.f_free, c.atom, c.r, c.u_phi);
+}
+
+bool same_vector_bits(const UnitVector3 &a, const UnitVector3 &b) noexcept {
+  return same_bits(a.x, b.x) && same_bits(a.y, b.y) && same_bits(a.z, b.z);
+}
+
+// The direction over the cases, in the execution space of the packet kernels.
+std::vector<DiffusionMomentum>
+device_momenta(const std::vector<MomentumCase> &cases) {
+  const int count = int(cases.size());
+  amrex::Gpu::DeviceVector<MomentumCase> cases_dev(count);
+  amrex::Gpu::copy(amrex::Gpu::hostToDevice, cases.begin(), cases.end(),
+                   cases_dev.begin());
+  amrex::Gpu::DeviceVector<DiffusionMomentum> staging(count);
+
+  const MomentumCase *const in = cases_dev.data();
+  DiffusionMomentum *const out = staging.data();
+  amrex::ParallelFor(count, [=] AMREX_GPU_DEVICE(int i) noexcept {
+    out[i] = diffusion_momentum_direction(in[i].n_f, in[i].f_free, in[i].atom,
+                                          in[i].r, in[i].u_phi);
+  });
+  amrex::Gpu::streamSynchronize(); // before cases_dev and staging go away
+
+  std::vector<DiffusionMomentum> got(count);
+  amrex::Gpu::copy(amrex::Gpu::deviceToHost, staging.begin(), staging.end(),
+                   got.begin());
+  return got;
+}
+
+} // namespace
+
+void append_diffusion_momentum_rows(Battery &b) {
+  // Row 216 — B(0.05 i) is the tabulated B_i, bitwise, for all 21 nodes
+  // (nodes formed as i/20, for which 20 f == i exactly).
+  {
+    bool ok = true;
+    for (int i = 0; i <= 20; ++i)
+      ok = ok && same_bits(diffusion_B(i / 20.0), ref_B_table[i]);
+    b.add_boolean("diffusion.B.nodes", ok);
+  }
+
+  // Row 217 — between nodes B is the linear interpolant, to 1e-14 relative:
+  // literal expectations at midpoints and off-midpoint points, and the
+  // retyped interpolant over every interval.
+  {
+    bool ok = true;
+    const double pinned[][2] = {
+        {0.025, 509.37},     // (1000 + 18.74)/2
+        {0.01, 803.748},     // 0.8 1000 + 0.2 18.74
+        {0.06, 16.496},      // 0.8 18.74 + 0.2 7.52
+        {0.125, 6.135},      // (7.52 + 4.75)/2
+        {0.37, 1.908},       // 0.6 2.00 + 0.4 1.77
+        {0.83, 1.052},       // 0.4 1.07 + 0.6 1.04
+        {0.975, 1.00135005}, // (1.0027 + 1.0000001)/2
+    };
+    for (const auto &p : pinned)
+      ok = ok && detail::approx_eq(diffusion_B(p[0]), p[1],
+                                   detail::rtol_machine);
+    for (int i = 0; i < 20; ++i)
+      for (const double t : {0.125, 0.3, 0.5, 0.7, 0.875}) {
+        const double f = (i + t) / 20.0;
+        const double want =
+            ref_B_table[i] + t * (ref_B_table[i + 1] - ref_B_table[i]);
+        ok = ok && detail::approx_eq(diffusion_B(f), want,
+                                     detail::rtol_machine);
+      }
+    b.add_boolean("diffusion.B.interpolation", ok);
+  }
+
+  // Row 218 — f_free outside [0, 1] gives the end nodes; B > 1 everywhere and
+  // non-increasing in f_free over a fine sweep.
+  {
+    bool ok = same_bits(diffusion_B(-1e-300), 1000.0) &&
+              same_bits(diffusion_B(-0.25), 1000.0) &&
+              same_bits(diffusion_B(-1e300), 1000.0) &&
+              same_bits(diffusion_B(std::nextafter(1.0, 2.0)), 1.0000001) &&
+              same_bits(diffusion_B(1.25), 1.0000001) &&
+              same_bits(diffusion_B(1e300), 1.0000001);
+    double prev = diffusion_B(0.0);
+    for (int k = 1; k <= 4000; ++k) {
+      const double now = diffusion_B(k / 4000.0);
+      ok = ok && now > 1.0 && now <= prev;
+      prev = now;
+    }
+    b.add_boolean("diffusion.B.clamp_monotone", ok);
+  }
+
+  // Row 219 — cos theta2 against the retyped law at pinned (f_free, r), to
+  // 1e-14 absolute, with B retyped per point; and against closed forms that
+  // do not go through pow. The pinned points have f_free >= 0.05 (B <= 18.74):
+  // the law subtracts two numbers of size B, so its absolute error is of
+  // order B eps, which at B_0 = 1000 is about 1e-13 — that corner is bounded
+  // separately, by 1e-14 (1 + B).
+  {
+    bool ok = true;
+    const double pinned[][3] = {
+        // f_free, r, B(f_free)
+        {0.05, 0.25, 18.74},  {0.1, 0.6, 7.52},     {0.125, 0.3, 6.135},
+        {0.2, 0.0, 3.51},     {0.35, 0.5, 2.00},    {0.45, 0.5, 1.60},
+        {0.5, 0.75, 1.47},    {0.75, 0.125, 1.10},  {0.9, 0.4, 1.019},
+        {0.95, 0.9, 1.0027},  {0.83, 0.55, 1.052},  {0.35, 1.0 - two_m53, 2.00},
+    };
+    for (const auto &p : pinned) {
+      const double got = diffusion_cos_theta2(diffusion_B(p[0]), p[1]);
+      ok = ok && std::fabs(got - ref_cos_theta2(p[2], p[1])) <= tol_closed &&
+           got >= -1.0 && got <= 1.0;
+    }
+    // B = 2, r = 1/2: 2 - 3 sqrt(1/3) = 2 - sqrt(3).
+    ok = ok && std::fabs(diffusion_cos_theta2(diffusion_B(0.35), 0.5) -
+                         (2.0 - std::sqrt(3.0))) <= tol_closed;
+    // B = 1.6, r = 1/2: 1.6 - 2.6 sqrt(3/13).
+    ok = ok && std::fabs(diffusion_cos_theta2(diffusion_B(0.45), 0.5) -
+                         (1.6 - 2.6 * std::sqrt(3.0 / 13.0))) <= tol_closed;
+    // B = 7.52, r = 1/2: 7.52 - 8.52 sqrt(6.52/8.52).
+    ok = ok && std::fabs(diffusion_cos_theta2(diffusion_B(0.1), 0.5) -
+                         (7.52 - 8.52 * std::sqrt(6.52 / 8.52))) <= tol_closed;
+    // r = 0: B - (1 + B) = -1, the backward end of the law.
+    for (const double f : {0.05, 0.2, 0.35, 0.5, 0.75, 0.95})
+      ok = ok &&
+           std::fabs(diffusion_cos_theta2(diffusion_B(f), 0.0) + 1.0) <=
+               tol_closed;
+    // The large-B corner, with the bound scaled by the cancellation.
+    for (const double r : {0.0, 0.25, 0.5, 0.75})
+      ok = ok && std::fabs(diffusion_cos_theta2(diffusion_B(0.0), r) -
+                           ref_cos_theta2(1000, r)) <=
+                     tol_closed * (1.0 + 1000.0);
+    b.add_boolean("diffusion.cos_theta2.law", ok);
+  }
+
+  // Row 220 — cos theta2 is finite and in [-1, 1] over an (f_free, r) grid:
+  // f_free = 0 and f_free = 1 (the table endpoint, not the atom), r = 0 and
+  // the largest draw included.
+  {
+    bool ok = true;
+    int n = 0;
+    for (int k = 0; k <= 200; ++k) {
+      const double B = diffusion_B(k / 200.0);
+      for (const double r :
+           {0.0, two_m53, 1e-9, 1e-3, 0.1, 0.25, 0.5, 0.75, 0.9, 0.999,
+            1.0 - 1e-9, 1.0 - two_m53}) {
+        const double c = diffusion_cos_theta2(B, r);
+        ok = ok && std::isfinite(c) && c >= -1.0 && c <= 1.0;
+        ++n;
+      }
+    }
+    b.add_boolean("diffusion.cos_theta2.range", ok && n > 0);
+  }
+
+  const std::vector<MomentumCase> atoms = momentum_atom_cases();
+  const std::vector<MomentumCase> grid = momentum_grid();
+
+  // Row 221 — the atom pin: cos theta2 is 1 and the outgoing direction is
+  // n_f, bitwise, for every r (r = 0 included) and every azimuth draw.
+  {
+    bool ok = !atoms.empty();
+    bool saw_r0 = false, saw_minus_z = false;
+    for (const MomentumCase &c : atoms) {
+      const DiffusionMomentum m = momentum_of(c);
+      ok = ok && same_bits(m.cos_theta2, 1.0) &&
+           same_vector_bits(m.n_out, c.n_f);
+      saw_r0 = saw_r0 || c.r == 0.0;
+      saw_minus_z = saw_minus_z || c.n_f.z == -1.0;
+    }
+    b.add_boolean("diffusion.momentum.atom_exact",
+                  ok && saw_r0 && saw_minus_z);
+  }
+
+  // Rows 222..223 over the non-atom grid.
+  {
+    bool norm_ok = !grid.empty(), polar_ok = !grid.empty();
+    for (const MomentumCase &c : grid) {
+      const DiffusionMomentum m = momentum_of(c);
+      const UnitVector3 &o = m.n_out;
+      // Row 222 — the outgoing direction is a unit vector.
+      norm_ok = norm_ok &&
+                detail::near_machine_abs(
+                    std::sqrt(o.x * o.x + o.y * o.y + o.z * o.z), 1.0);
+      // Row 223 — it sits at the returned polar angle about n_f, and that
+      // cosine is in range.
+      polar_ok = polar_ok &&
+                 detail::near_machine_abs(
+                     o.x * c.n_f.x + o.y * c.n_f.y + o.z * c.n_f.z,
+                     m.cos_theta2) &&
+                 m.cos_theta2 >= -1.0 && m.cos_theta2 <= 1.0;
+    }
+    b.add_boolean("diffusion.momentum.unit_norm", norm_ok);
+    b.add_boolean("diffusion.momentum.polar_angle", polar_ok);
+  }
+
+  // Row 224 — the azimuth convention documented in mcnux_diffusion.hxx: phi2
+  // runs from e1 towards e2, with (e1, e2) = (+x, +y) at n_f = +z and
+  // (+x, -y) at n_f = -z; and at a generic axis the transverse part at
+  // u_phi = 0 and 1/4 is e1 and e2 of the documented basis, retyped.
+  {
+    bool ok = true;
+    const double f = 0.35, r = 0.5; // cos theta2 = 2 - sqrt(3)
+    const double c = 2.0 - std::sqrt(3.0);
+    const double s = std::sqrt(1.0 - c * c);
+    const auto close = [](const UnitVector3 &got, double x, double y,
+                          double z) {
+      return detail::near_machine_abs(got.x, x) &&
+             detail::near_machine_abs(got.y, y) &&
+             detail::near_machine_abs(got.z, z);
+    };
+    const UnitVector3 up{0.0, 0.0, 1.0}, down{0.0, 0.0, -1.0};
+    const auto dir = [&](const UnitVector3 &n, double u) {
+      return diffusion_momentum_direction(n, f, false, r, u).n_out;
+    };
+    ok = ok && close(dir(up, 0.0), s, 0.0, c) &&
+         close(dir(up, 0.25), 0.0, s, c) && close(dir(up, 0.5), -s, 0.0, c) &&
+         close(dir(up, 0.75), 0.0, -s, c);
+    ok = ok && close(dir(down, 0.0), s, 0.0, -c) &&
+         close(dir(down, 0.25), 0.0, -s, -c);
+    // u_phi = 0 has no rounding in the azimuth: the y component is exact.
+    ok = ok && same_bits(dir(up, 0.0).y, 0.0);
+
+    for (const UnitVector3 &n :
+         {UnitVector3{0.6, 0.0, 0.8}, UnitVector3{0.48, -0.6, 0.64},
+          UnitVector3{-0.36, 0.48, -0.8}, UnitVector3{1.0, 0.0, 0.0}}) {
+      const double sigma = n.z < 0 ? -1.0 : 1.0;
+      const double a = -1.0 / (sigma + n.z);
+      const double bb = n.x * n.y * a;
+      const double e1[3] = {1.0 + sigma * n.x * n.x * a, sigma * bb,
+                            -sigma * n.x};
+      const double e2[3] = {bb, sigma + n.y * n.y * a, -n.y};
+      // The retyped basis is orthonormal and right-handed: e1 x e2 = n.
+      ok = ok &&
+           detail::near_machine_abs(
+               e1[0] * e1[0] + e1[1] * e1[1] + e1[2] * e1[2], 1.0) &&
+           detail::near_machine_abs(
+               e2[0] * e2[0] + e2[1] * e2[1] + e2[2] * e2[2], 1.0) &&
+           detail::near_machine_abs(
+               e1[0] * e2[0] + e1[1] * e2[1] + e1[2] * e2[2], 0.0) &&
+           close({e1[1] * e2[2] - e1[2] * e2[1], e1[2] * e2[0] - e1[0] * e2[2],
+                  e1[0] * e2[1] - e1[1] * e2[0]},
+                 n.x, n.y, n.z);
+      ok = ok && close(dir(n, 0.0), s * e1[0] + c * n.x, s * e1[1] + c * n.y,
+                       s * e1[2] + c * n.z) &&
+           close(dir(n, 0.25), s * e2[0] + c * n.x, s * e2[1] + c * n.y,
+                 s * e2[2] + c * n.z);
+    }
+    b.add_boolean("diffusion.momentum.azimuth_convention", ok);
+  }
+
+  // Row 225 — f_free = 1 WITHOUT the atom flag (the continuous branch can
+  // return it through its clamp) is not the pin: it samples the table
+  // endpoint B_20 = 1.0000001 — finite, in range, a unit vector — and at
+  // r = 0 it points backward (cos theta2 = -1), where the atom gives +1.
+  {
+    bool ok = true;
+    for (const UnitVector3 &n : momentum_axes()) {
+      for (const double r : momentum_r)
+        for (const double u : {0.0, 0.3, 0.75}) {
+          const DiffusionMomentum m =
+              diffusion_momentum_direction(n, 1.0, false, r, u);
+          const UnitVector3 &o = m.n_out;
+          ok = ok && std::isfinite(m.cos_theta2) && m.cos_theta2 >= -1.0 &&
+               m.cos_theta2 <= 1.0 &&
+               std::fabs(m.cos_theta2 - ref_cos_theta2(1.0000001, r)) <=
+                   tol_closed &&
+               detail::near_machine_abs(
+                   std::sqrt(o.x * o.x + o.y * o.y + o.z * o.z), 1.0);
+        }
+      const DiffusionMomentum back =
+          diffusion_momentum_direction(n, 1.0, false, 0.0, 0.3);
+      ok = ok && std::fabs(back.cos_theta2 + 1.0) <= tol_closed &&
+           !same_vector_bits(back.n_out, n);
+      const DiffusionMomentum pin =
+          diffusion_momentum_direction(n, 1.0, true, 0.0, 0.3);
+      ok = ok && same_bits(pin.cos_theta2, 1.0);
+    }
+    b.add_boolean("diffusion.momentum.nonatom_f1", ok);
+  }
+
+  // Row 226 — the direction in a device kernel agrees with the host: the
+  // atom bitwise, the rest to 1e-12 (the math libraries differ) and still a
+  // unit vector in range.
+  {
+    std::vector<MomentumCase> cases = grid;
+    cases.insert(cases.end(), atoms.begin(), atoms.end());
+    const std::vector<DiffusionMomentum> dev = device_momenta(cases);
+    bool ok = dev.size() == cases.size();
+    for (std::size_t i = 0; ok && i < cases.size(); ++i) {
+      const DiffusionMomentum h = momentum_of(cases[i]);
+      const DiffusionMomentum &g = dev[i];
+      if (cases[i].atom)
+        ok = same_bits(g.cos_theta2, h.cos_theta2) &&
+             same_vector_bits(g.n_out, h.n_out);
+      else
+        ok = std::fabs(g.cos_theta2 - h.cos_theta2) <= tol_rtilde &&
+             std::fabs(g.n_out.x - h.n_out.x) <= tol_rtilde &&
+             std::fabs(g.n_out.y - h.n_out.y) <= tol_rtilde &&
+             std::fabs(g.n_out.z - h.n_out.z) <= tol_rtilde &&
+             g.cos_theta2 >= -1.0 && g.cos_theta2 <= 1.0;
+    }
+    b.add_boolean("diffusion.momentum.device_host_agreement", ok);
   }
 }
 

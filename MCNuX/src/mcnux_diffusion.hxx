@@ -21,16 +21,42 @@
 // product a = kappa_s' Dt'_rem enters the distribution. Preconditions:
 // P in [0, 1), kappa_s' >= 0, Dt'_rem >= 0 and finite.
 //
-// Nothing here draws a random number: the one uniform draw P is passed in as
-// a plain double (the mcnux_tetrad.hxx convention), and the branch is a
-// comparison on it. Nothing in the episode loop calls these functions yet;
-// the diffusion episode itself ([MCNX-TRP-06], [MCNX-TRP-07], [MCNX-TRP-09],
-// [MCNX-TRP-10]) is later work.
+// It also owns the correlated-momentum law of [MCNX-TRP-10] (:279-321): the
+// 21-value calibrated table B(f_free) with linear interpolation in f_free,
+// the polar-angle law, the atom pin, and the construction of the outgoing
+// fluid-frame unit direction about the free-streaming direction n_f.
 //
-// The functions are not constexpr (std::erf, std::erfc, std::exp, std::expm1,
-// std::sqrt), so their checks are runtime rows 204..215 of the self-test
-// battery (mcnux_selftest_diffusion.cxx); the static_asserts at the end pin
-// only the layout and the one-draw signature.
+//   cos(theta2) = B - (1 + B) ((B - 1)/(B + 1))^r,  B = B(f_free)
+//   phi2 = 2 pi u_phi
+//   n_out = sin(theta2) (cos(phi2) e1 + sin(phi2) e2) + cos(theta2) n_f
+//   atom (the no-scatter atom of [MCNX-TRP-08]): n_out = n_f, cos(theta2) = 1,
+//   exactly, whatever r and u_phi are
+//
+// AZIMUTH CONVENTION (a free choice of this code that golden data freezes;
+// the spec fixes only that phi2 is uniform): (e1, e2, n_f) is the
+// right-handed orthonormal basis of Duff et al. 2017 ("Building an
+// Orthonormal Basis, Revisited", JCGT 6(1)), with n_f = (x, y, z):
+//   sigma = (z < 0 ? -1 : +1),  a = -1/(sigma + z),  b = x y a
+//   e1 = (1 + sigma x^2 a, sigma b, -sigma x)
+//   e2 = (b, sigma + y^2 a, -y)
+// It is branch-free apart from the sign, needs no normalisation, is finite at
+// both poles, and gives e1 = +x, e2 = +y at n_f = +z (e1 = +x, e2 = -y at
+// n_f = -z). phi2 is measured from e1 towards e2.
+//
+// Nothing here draws a random number: every uniform draw (P of the
+// displacement; r and u_phi of the momentum) is passed in as a plain double
+// (the mcnux_tetrad.hxx convention), and the branches are comparisons on
+// them. Nothing in the episode loop calls these functions yet; the diffusion
+// episode itself ([MCNX-TRP-06], [MCNX-TRP-07], [MCNX-TRP-09], and the
+// tetrad transform and tally of [MCNX-TRP-10]) is later work.
+//
+// The displacement functions are not constexpr (std::erf, std::erfc,
+// std::exp, std::expm1, std::sqrt), so their checks are runtime rows 204..215
+// of the self-test battery (mcnux_selftest_diffusion.cxx). Of the momentum
+// law only B(f_free) is constexpr (its 21 nodes and its clamp are
+// static_asserted at the end); the polar-angle law and the direction
+// (std::pow, std::sqrt, std::sin, std::cos) are checked by runtime rows
+// 216..226. The remaining static_asserts pin the layouts and the signatures.
 //
 // Deliberately free of cctk.h, AMReX, and CarpetX includes.
 // ---------------------------------------------------------------------------
@@ -206,7 +232,103 @@ diffusion_displacement(double P, double kappa_s_p, double dt_rem_p) noexcept {
 }
 
 // ---------------------------------------------------------------------------
-// Compile-time checks. The law itself is checked at runtime (rows 204..215).
+// Correlated momentum model  [MCNX-TRP-10]
+// ---------------------------------------------------------------------------
+
+// B(f_free): linear interpolation in f_free through the 21 tabulated values
+// B_i = B(0.05 i), i = 0..20 (spec :294-301). f_free is clamped to [0, 1]; the
+// comparisons are written so that a NaN lands on f_free = 0 and is never
+// converted to an integer.
+//
+// The interpolant is the two-weight form (1 - t) B_i + t B_{i+1}, which
+// returns the table value bitwise at t = 0 and at t = 1 (t = 1 occurs at
+// f_free = 1, through the index cap); the difference form a + t (b - a) does
+// not. A node input formed as i/20.0 gives 20 f == i exactly, so the nodes
+// are reproduced bitwise (static_asserted below).
+constexpr double diffusion_B(double f_free) noexcept {
+  constexpr double table[21] = {1000.0, 18.74, 7.52, 4.75,  3.51,   2.78,
+                                2.32,   2.00,  1.77, 1.60,  1.47,   1.36,
+                                1.28,   1.21,  1.15, 1.10,  1.07,   1.04,
+                                1.019,  1.0027, 1.0000001};
+  const double lower = f_free > 0.0 ? f_free : 0.0; // NaN -> 0
+  const double f = lower < 1.0 ? lower : 1.0;
+  const double s = 20.0 * f; // in [0, 20]
+  const int floor_s = int(s); // s >= 0: truncation is the floor
+  const int i = floor_s < 19 ? floor_s : 19;
+  const double t = s - double(i);
+  return (1.0 - t) * table[i] + t * table[i + 1];
+}
+
+// cos(theta2) = B - (1 + B) ((B - 1)/(B + 1))^r for B > 1 and r in [0, 1), in
+// the spec's power form (:288), clamped to [-1, 1]: rounding can leave the
+// interval by an ulp (at r = 0 for a non-integer B, and as r -> 1), and the
+// direction below takes the square root of 1 - cos^2.
+//
+// At large B the two terms are of size B and cancel to O(1), so the result
+// carries an absolute error of order B eps (about 1e-13 at B_0 = 1000).
+MCNUX_HOST_DEVICE inline double diffusion_cos_theta2(double B,
+                                                     double r) noexcept {
+  const double c = B - (1.0 + B) * std::pow((B - 1.0) / (B + 1.0), r);
+  return c < -1.0 ? -1.0 : (c > 1.0 ? 1.0 : c);
+}
+
+// One sampled outgoing direction.
+struct DiffusionMomentum {
+  UnitVector3 n_out; // outgoing fluid-frame unit direction
+  double cos_theta2; // n_out . n_f
+};
+
+// The [MCNX-TRP-10] direction: the outgoing fluid-frame unit direction at
+// polar angle theta2 and azimuth phi2 = 2 pi u_phi about the free-streaming
+// direction n_f (a unit vector), from the two uniform draws r and u_phi in
+// [0, 1) and the f_free and `atom` flag of diffusion_displacement().
+//
+// The atom is pinned by rule and is keyed on the `atom` flag alone, never on
+// f_free == 1 (the continuous branch can return f_free == 1 through its
+// clamp; that case samples the table endpoint B_20 like any other f_free).
+// On the atom the result is n_f itself, component for component, and the
+// literal cos(theta2) = 1: no basis, no trigonometry, and f_free, r and
+// u_phi are not read (consuming the two draws is the caller's bookkeeping,
+// [MCNX-TRP-07]).
+//
+// Off the atom the direction is built on the azimuth basis documented at the
+// top of this file.
+MCNUX_HOST_DEVICE inline DiffusionMomentum
+diffusion_momentum_direction(const UnitVector3 &n_f, double f_free, bool atom,
+                             double r, double u_phi) noexcept {
+  DiffusionMomentum m{};
+  if (atom) {
+    m.n_out = n_f;
+    m.cos_theta2 = 1.0;
+    return m;
+  }
+
+  const double c = diffusion_cos_theta2(diffusion_B(f_free), r);
+  const double s = std::sqrt((1.0 - c) * (1.0 + c));
+  const double phi = 2.0 * detail::pi * u_phi;
+  const double cp = std::cos(phi);
+  const double sp = std::sin(phi);
+
+  const double sigma = n_f.z < 0.0 ? -1.0 : 1.0;
+  const double a = -1.0 / (sigma + n_f.z);
+  const double b = n_f.x * n_f.y * a;
+  const double e1x = 1.0 + sigma * n_f.x * n_f.x * a;
+  const double e1y = sigma * b;
+  const double e1z = -sigma * n_f.x;
+  const double e2x = b;
+  const double e2y = sigma + n_f.y * n_f.y * a;
+  const double e2z = -n_f.y;
+
+  m.n_out.x = s * (cp * e1x + sp * e2x) + c * n_f.x;
+  m.n_out.y = s * (cp * e1y + sp * e2y) + c * n_f.y;
+  m.n_out.z = s * (cp * e1z + sp * e2z) + c * n_f.z;
+  m.cos_theta2 = c;
+  return m;
+}
+
+// ---------------------------------------------------------------------------
+// Compile-time checks. The displacement law is checked at runtime (rows
+// 204..215), the momentum law beyond its table at runtime (rows 216..226).
 // ---------------------------------------------------------------------------
 
 static_assert(std::is_trivially_copyable<DiffusionDisplacement>::value,
@@ -221,6 +343,52 @@ static_assert(
                                            double) noexcept>::value,
     "[MCNX-TRP-08] the displacement sampler takes the single draw P, "
     "kappa_s' and Dt'_rem, and nothing else");
+
+static_assert(std::is_trivially_copyable<DiffusionMomentum>::value,
+              "[MCNX-TRP-10] DiffusionMomentum must be trivially copyable "
+              "(returned from and stored by device kernels)");
+
+// Two draws and nothing else random: the axis, f_free, the atom flag, r and
+// u_phi. No overloads.
+static_assert(
+    std::is_same<decltype(&diffusion_momentum_direction),
+                 DiffusionMomentum (*)(const UnitVector3 &, double, bool,
+                                       double, double) noexcept>::value,
+    "[MCNX-TRP-10] the momentum direction takes n_f, f_free, the atom flag "
+    "and the two draws r and u_phi, and nothing else");
+
+// The 21 tabulated values B_i = B(0.05 i), exactly, at nodes formed as i/20.
+static_assert(diffusion_B(0 / 20.0) == 1000.0 &&
+                  diffusion_B(1 / 20.0) == 18.74 &&
+                  diffusion_B(2 / 20.0) == 7.52 &&
+                  diffusion_B(3 / 20.0) == 4.75 &&
+                  diffusion_B(4 / 20.0) == 3.51 &&
+                  diffusion_B(5 / 20.0) == 2.78 &&
+                  diffusion_B(6 / 20.0) == 2.32 &&
+                  diffusion_B(7 / 20.0) == 2.00 &&
+                  diffusion_B(8 / 20.0) == 1.77 &&
+                  diffusion_B(9 / 20.0) == 1.60 &&
+                  diffusion_B(10 / 20.0) == 1.47,
+              "[MCNX-TRP-10] B(0.05 i) must equal the tabulated B_i exactly "
+              "(i = 0..10)");
+static_assert(diffusion_B(11 / 20.0) == 1.36 &&
+                  diffusion_B(12 / 20.0) == 1.28 &&
+                  diffusion_B(13 / 20.0) == 1.21 &&
+                  diffusion_B(14 / 20.0) == 1.15 &&
+                  diffusion_B(15 / 20.0) == 1.10 &&
+                  diffusion_B(16 / 20.0) == 1.07 &&
+                  diffusion_B(17 / 20.0) == 1.04 &&
+                  diffusion_B(18 / 20.0) == 1.019 &&
+                  diffusion_B(19 / 20.0) == 1.0027 &&
+                  diffusion_B(20 / 20.0) == 1.0000001,
+              "[MCNX-TRP-10] B(0.05 i) must equal the tabulated B_i exactly "
+              "(i = 11..20)");
+
+// f_free outside [0, 1] is clamped to the end nodes.
+static_assert(diffusion_B(-0.5) == 1000.0 && diffusion_B(-1e300) == 1000.0 &&
+                  diffusion_B(1.5) == 1.0000001 &&
+                  diffusion_B(1e300) == 1.0000001,
+              "[MCNX-TRP-10] B clamps f_free to [0, 1]");
 
 } // namespace MCNuX
 
