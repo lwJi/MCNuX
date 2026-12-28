@@ -15,15 +15,15 @@ Current state: the thorn is largely built — 31 harness tests, 33 gate parfiles
 
 ## Tier A — Backpressure integrity (small, do first)
 
-- [ ] T01 — Harness discovery floor: make `agent_scripts/test.sh` fail when tests are not discovered
+- [x] T01 — Harness discovery floor: make `agent_scripts/test.sh` fail when tests are not discovered
   - spec: specs/build-and-integration.md (BLD-05), specs/verification-suite-design.md (VER-01; discovery rule VSD:347-354)
   - tests: `test.sh` exits nonzero when the harness ran zero tests; exits nonzero when the number of tests run is below the number of `MCNuX/test/*.par` files (so a missing golden dir fails); fails if a harness test dir exists outside `MCNuX/test/` (e.g. `TestMCNuX/test`); passes on the current tree at 31/31. Programmatic.
-  - notes: gap — `agent_scripts/test.sh:30-37` exits 0 with a success mark when zero tests ran; the comment at `test.sh:27-29` still says "stub phase". Every later task relies on this script as its backpressure.
+  - notes: DONE. `agent_scripts/test.sh` now (a) fails before `make` if any `<repo>/*/test` dir other than `MCNuX/test` exists, (b) removes the stale `summary.log` before the run, (c) fails unless the passed count is numeric, nonzero, and both the total and the `(from MCNuX)` passed entries are ≥ the `MCNuX/test/*.par` count (`<`, so other ThornList thorns' tests neither mask nor trip it). Verified with 15 checks: real run 31/31 (the harness baseline is now executed, not just a file count; build, gates and spec linter baselines remain unexecuted), real zero-test and single-test runs via `CCTK_TESTSUITE_RUN_TESTS`, and throwaway `mktemp` fixtures with canned summaries (nothing committed). Summary format: `Number of tests passed` includes tolerance-only passes (the two `ghost-fold-*-twobox` tests); passed tests are listed as `<test> (from <Thorn>)` under `Tests passed:`. Consequences: `test.sh` fails under an exported `CCTK_TESTSUITE_RUN_TESTS`; a new parfile needs its (possibly empty) golden dir before `test.sh` passes. CI (pinned CarpetX ref) was not exercised.
 
-- [ ] T02 — Gate script: strict mode for skipped table cases
+- [x] T02 — Gate script: strict mode for skipped table cases
   - spec: specs/verification-suite-design.md (VER-06 gate rules, VSD:266-285); specs/particle-container-and-gpu.md (GPU-08/10/11 gates)
   - tests: default behaviour unchanged (skips reported, exit 0 when all run cases pass); with a strict switch set and tables absent, the script exits nonzero and names each skipped case; with tables present all table cases run and the summary states run and skipped counts. Programmatic.
-  - notes: gap — 10 table-mode cases are skipped when `$HOME/Datas/wl_tables` is absent and the script still exits 0 (`GP:581-584`, `:725-728`). Protects T09, which changes the episode loop the table gates exercise. Whether CI can ever run these cases is decision D11.
+  - notes: DONE. `MCNX_GATE_STRICT=yes ./agent_scripts/gate_paramcheck.sh` (strict only for exactly `yes`; unset or any other value is default) names each skipped table case on its own `✗` stderr line and exits 1; the summary line `- gate cases: <n> run, <m> skipped` is printed in every mode (23/10 without tables, 33/0 with them; run count = distinct parfiles launched, recorded in `run_case`, so a pair rejected early by `check_twins` lowers it). The 10 table case names live in one hand-maintained `table_cases` list that must track the tables-present arm. Verified with 56 checks against pre-edit baselines in both table states: default output differs by the one counts line only; strict with tables present is byte-identical to default. Tables absent was simulated with `HOME` pointed at an empty temp dir (works for Cactus/MPI startup). The gate baseline is now executed: all 33 cases pass with the production tables present in the sandbox (about 6 s). Not exercised: a run-case failure combined with strict skips (two independent final messages). CI is untouched and must not set the switch (no tables there); whether CI can ever run these cases is still decision D11. Protects T09 — run the gate strict there.
 
 ## Tier B — Trapped-regime diffusion (TRP-06..10), the only missing physics block
 
@@ -314,3 +314,8 @@ Spec-repair candidates (text defects; code follows a documented reading):
 - **S9 — Recovery gate has no matrix leg.** The new `recovery_transport_{abort,ok}` gate in `specs/particle-container-and-gpu.md` is not yet referenced from the [MCNX-GPU-04] row of the VSD coverage matrix, and `validate_specs.sh` has not been run since the spec edit.
 
 ## Discovered since last plan
+
+- [ ] N01 — Per-test golden-file floor: fail when a test compares fewer files than expected
+  - spec: specs/verification-suite-design.md (VER-01; discovery rule VSD:347-354); specs/build-and-integration.md (BLD-05)
+  - tests: `test.sh` (or a companion check) exits nonzero when a harness test passes vacuously against an empty golden dir ("0 files identical"), and when a run produces a diagnostic output that its existing golden dir lacks; the deliberate capture step stays possible through an explicit switch; passes on the current tree. Programmatic, with planted-violation fixtures as in T01.
+  - notes: found while building T01 — the T01 floor counts tests, not compared files, so an empty golden dir still passes and a produced output missing from a golden dir is not flagged (both documented in CLAUDE.md Testing as manual checks). The per-test identical-file counts are in the harness summary/log; the expected set per test has no declared source yet, so deciding that is part of the scope.
