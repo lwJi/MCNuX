@@ -20,6 +20,11 @@
 # "Statistical-reduction audit", realising [MCNX-VER-07]): the harness only
 # compares a z-score against its golden to a tolerance, so nothing else fails
 # when a golden is captured with a row outside the 4 sigma bar.
+# A second audit of the committed data is the pair identity of the golden dirs
+# that are one capture (specs/verification-suite-design.md [MCNX-VER-06]; for
+# the alpha-limit pair also specs/trapped-regime-treatment.md [MCNX-TRP-05]):
+# the harness compares each run with its own golden dir only, so nothing else
+# fails when one leg of such a pair is recaptured and its sibling goes stale.
 #
 # For every <name>.par under the golden root, the golden dir <golden>/<name>/
 # is compared with the produced dir <output>/<name>/ (every MCNuX parfile sets
@@ -50,13 +55,27 @@
 #     suffix (pk_z, rf_z, ... are coordinates), and z is read as committed:
 #     it is not recomputed from the estimate/expected/sigma columns, so the
 #     zero-filled iteration-0 rows (sigma = 0, z = 0) pass.
+#   - it is a member of a shared-capture pair (the golden_pairs list below)
+#     and the two golden dirs are not the same capture: a *.tsv present in
+#     both differs in any byte (trailing whitespace and the final newline
+#     included), or, for a strict pair, a *.tsv exists in one dir only.
+#     trp-alpha-limit-relabeled <- trp-alpha-limit-explicit is strict; the
+#     ghost-fold-{driver,emission}-twobox <- -onebox pairs compare the files
+#     common to both dirs only. The check fires when either member is
+#     selected, reads the partner's golden dir whether or not the partner is
+#     selected, reports each pair once and always under the copy's name. A
+#     partner golden dir that is missing or holds no *.tsv fails too, unless
+#     the partner is itself selected (its own file/row check then reports it).
 # Files are matched by path relative to the test dir, recursing into
 # subdirectories. Only *.tsv counts (performance.yaml and the like are
 # ignored). A data row is a line that is neither blank nor a comment, by the
-# harness's own rule ^\s*(["#].*)?$. File sets, row counts and column counts
-# are compared, never bytes: byte equality is the harness's job, and some
-# goldens are shared captures of another run. The only values read are the
-# z column of the statistical tables.
+# harness's own rule ^\s*(["#].*)?$. Between a golden dir and its produced dir
+# only file sets, row counts and column counts are compared, never bytes:
+# value agreement there is the harness's job, at its tolerance (the two-box
+# ghost-fold runs match the one-box capture at tolerance, not bitwise). Bytes
+# are compared only golden against golden, for the listed shared-capture
+# pairs, and never against a produced output. The only values read are the z
+# column of the statistical tables.
 #
 # Capture switch: MCNX_TEST_CAPTURE=yes (only the literal "yes"; never set in
 # CI) permits the deliberate capture step of a new test, i.e. a golden dir
@@ -64,6 +83,11 @@
 # and skips (b) and (c). Nothing else is relaxed: a golden dir with at least
 # one *.tsv is checked in full (a partly captured dir fails on (b)), a
 # missing golden dir or output dir fails, and every other test is checked.
+# For the pair identity: a pair member whose own golden dir holds no *.tsv is
+# left to the file/row check (so the exemption above covers it), and under the
+# switch a partner golden dir that is missing or holds no *.tsv is skipped
+# instead of failing, so a fresh capture leg beside a populated partner stays
+# green. Two populated dirs are compared in full, switch or not.
 #
 # Usage:
 #   golden_floor.sh [--golden-root <dir>] [--output-root <dir>] [<name> ...]
@@ -79,7 +103,9 @@
 # nor can a renamed or reordered column at equal width (header names are not
 # compared). The z-score floor covers only the |z| <= 4 clause: that every
 # 4 sigma check of the corpus appears in exactly one stats-* golden is not
-# checked, nor is z = 0 on the exact-closure rows.
+# checked, nor is z = 0 on the exact-closure rows. The shared-capture pair
+# list is maintained by hand: a new pair of golden dirs that are one capture
+# is not checked until it is added to golden_pairs.
 #
 # Prints one summary line in every mode:
 #   - golden floor: <t> tests, <f> files, <r> rows, <e> capture-exempt
@@ -321,9 +347,110 @@ check_zscore_floor() { # <name> <golden dir> <output dir>
   [ ${#violations[@]} -eq "$before" ]
 }
 
+# Golden dirs that are one capture, as "<copy> <source> <mode> <ids>": the
+# copy's golden dir is a verbatim copy of the source's, never a capture of the
+# copy's own run. Mode "strict": equal *.tsv sets in both directions and every
+# file byte-identical. Mode "common": only the *.tsv present in both dirs are
+# byte-compared, a file-set difference is not a pair violation. <ids> is the
+# spec id prefix of the cause text. Maintained by hand: a new shared-capture
+# pair must be added here. trp-relabel-fixedseed is deliberately absent, its
+# goldens are required to differ from the explicit leg.
+golden_pairs=(
+  "trp-alpha-limit-relabeled trp-alpha-limit-explicit strict [MCNX-VER-06] [MCNX-TRP-05]"
+  "ghost-fold-driver-twobox ghost-fold-driver-onebox common [MCNX-VER-06]"
+  "ghost-fold-emission-twobox ghost-fold-emission-onebox common [MCNX-VER-06]"
+)
+
+# Copies of the pairs already compared (space-delimited), so that a run that
+# selects both members reports each difference once
+pairs_done=" "
+
+# The pair identity ([MCNX-VER-06], and [MCNX-TRP-05] for the alpha-limit
+# pair): when <name> is a member of a golden_pairs entry, the two golden dirs
+# $golden_root/<copy> and $golden_root/<source> must be the same capture.
+# Golden against golden only: the output dir argument is never read (produced
+# outputs agree with a golden at harness tolerance, not bitwise) and parfiles
+# are not compared. The partner dir is read whether or not it is selected.
+# Violations are recorded under the copy's name. A member's own golden dir
+# that is missing or holds no *.tsv stays with check_file_row_floor (and its
+# capture exemption); the partner's is a violation here unless the partner is
+# itself selected or MCNX_TEST_CAPTURE=yes. nfiles and nrows are not touched.
+# Returns 0 when the test is clean.
+check_pair_identity() { # <name> <golden dir> <output dir, unused>
+  local name="$1"
+  local before=${#violations[@]}
+  local entry copy source mode ids partner own_dir partner_dir cdir sdir
+  local own_set partner_set cset sset f n selected remedy
+
+  for entry in "${golden_pairs[@]}"; do
+    read -r copy source mode ids <<< "$entry"
+    if [ "$name" = "$copy" ]; then
+      partner="$source"
+    elif [ "$name" = "$source" ]; then
+      partner="$copy"
+    else
+      continue
+    fi
+    case "$pairs_done" in
+      *" $copy "*) continue ;;
+    esac
+
+    cdir="$golden_root/$copy"
+    sdir="$golden_root/$source"
+    own_dir="$golden_root/$name"
+    partner_dir="$golden_root/$partner"
+    remedy="copy the $source capture over, never recapture the copy"
+
+    own_set=""
+    [ -d "$own_dir" ] && own_set="$(tsv_set "$own_dir")"
+    [ -n "$own_set" ] || continue
+
+    partner_set=""
+    [ -d "$partner_dir" ] && partner_set="$(tsv_set "$partner_dir")"
+    if [ -z "$partner_set" ]; then
+      selected=no
+      for n in "${names[@]}"; do
+        [ "$n" = "$partner" ] && selected=yes
+      done
+      if [ "$selected" = "no" ] && [ "$capture" != "yes" ]; then
+        violation "$copy" "$ids golden dir cannot be shown to be the same capture as $source: golden dir of $partner is missing or holds no *.tsv: $partner_dir ($remedy)"
+      fi
+      continue
+    fi
+
+    pairs_done="$pairs_done$copy "
+    if [ "$name" = "$copy" ]; then
+      cset="$own_set"; sset="$partner_set"
+    else
+      cset="$partner_set"; sset="$own_set"
+    fi
+
+    while IFS= read -r f; do
+      [ -n "$f" ] || continue
+      if ! grep -Fxq -- "$f" <<< "$sset"; then
+        [ "$mode" = "strict" ] && violation "$copy" "$ids golden dir is not the same capture as $source: $f exists only in $copy ($remedy)"
+        continue
+      fi
+      if ! cmp -s "$cdir/$f" "$sdir/$f"; then
+        violation "$copy" "$ids golden dir is not the same capture as $source: $f differs byte-wise ($remedy)"
+      fi
+    done <<< "$cset"
+    if [ "$mode" = "strict" ]; then
+      while IFS= read -r f; do
+        [ -n "$f" ] || continue
+        if ! grep -Fxq -- "$f" <<< "$cset"; then
+          violation "$copy" "$ids golden dir is not the same capture as $source: $f exists only in $source ($remedy)"
+        fi
+      done <<< "$sset"
+    fi
+  done
+
+  [ ${#violations[@]} -eq "$before" ]
+}
+
 # The per-test checks, each called as <check> <name> <golden dir> <output dir>
 # and returning 0 on pass.
-per_test_checks=(check_file_row_floor check_column_floor check_zscore_floor)
+per_test_checks=(check_file_row_floor check_column_floor check_zscore_floor check_pair_identity)
 
 if [ ! -d "$golden_root" ]; then
   echo "✗ golden floor: golden root missing: $golden_root" >&2
@@ -358,7 +485,7 @@ echo "- golden floor: $ntests tests, $nfiles files, $nrows rows, $nexempt captur
 
 nv=${#violations[@]}
 if [ "$nv" -gt 0 ]; then
-  echo "✗ test: golden floor not met — $nv violation(s) ([MCNX-VER-01]; z-score causes cite [MCNX-VER-07])" >&2
+  echo "✗ test: golden floor not met — $nv violation(s) ([MCNX-VER-01]; z-score causes cite [MCNX-VER-07], pair-identity causes [MCNX-VER-06])" >&2
   i=0
   for v in "${violations[@]}"; do
     [ "$i" -ge 20 ] && break

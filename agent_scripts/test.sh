@@ -22,7 +22,10 @@
 #     data-row fields, TAB-separated) on both sides; a golden dir without any
 #     *.tsv fails. The same script audits the statistical tables
 #     (*stats*_diag*.tsv, golden and produced): the z column is last, finite
-#     and within |z| <= 4 in every row ([MCNX-VER-07]).
+#     and within |z| <= 4 in every row ([MCNX-VER-07]). It also requires the
+#     golden dirs that are one capture (its golden_pairs list:
+#     trp-alpha-limit-relabeled <- -explicit, the ghost-fold twobox <- onebox
+#     pairs) to be byte-identical, golden against golden ([MCNX-VER-06]).
 #     MCNX_TEST_CAPTURE=yes (literal "yes", never set in CI) permits exactly
 #     that empty golden dir, for the deliberate capture step of a new test,
 #     and nothing else.
