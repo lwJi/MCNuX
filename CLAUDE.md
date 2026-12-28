@@ -13,7 +13,7 @@ MCNuX is a GPU Monte Carlo neutrino transport code implemented as a Cactus thorn
 - `.github/workflows/ci.yml` — CI: spec validation, CPU build + harness + paramcheck gate, GPU compile-only builds.
 - `TODO.md` — the durable build plan (written by the plan orchestrator only).
 - `.research/` — transient plan-loop findings; regenerated every plan run. Untracked (gitignored), like `.ralph/` (loop logs), `.build/` and `.tasks`.
-- Reference checkouts are siblings: `../amrex`, `../warpx`, `../CarpetX`, `../WeakLibInterp` (flesh only inside the sandbox).
+- Reference checkouts are siblings: `../amrex`, `../warpx`, `../CarpetX`, `../WeakLibInterp` (flesh only inside the sandbox) — these five are the spec validator's citation roots. `../thornado` and `../weaklib` (source checkouts) are also present as reference reading; neither is a citation root.
 
 ## Idioms & invariants
 
