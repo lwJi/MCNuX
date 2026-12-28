@@ -44,7 +44,7 @@ constexpr double selftest_rel_error(double got, double want) noexcept {
 // cross-checked against the interface.ccl array size in mcnux_selftest.cxx.
 class Battery {
 public:
-  static constexpr int capacity = 256;
+  static constexpr int capacity = 512;
 
   void add_boolean(const char *name, bool ok) { add(name, ok ? 0.0 : 1.0, ok); }
 
